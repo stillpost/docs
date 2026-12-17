@@ -3,6 +3,8 @@ title: SPT/1.1 client guide
 description: "What a client adds for SPT/1.1: backup, sync, revocation, refresh, last resort, padding."
 ---
 
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
 This guide covers SPT/1.1, the additive continuation of SPT/1: everything a client needs,
 restated so it stands alone, with what 1.1 adds marked as such. Every 1.0 rule stands; the
 normative text is [SPT/1.1](/specs/spt-1-1/).
@@ -113,6 +115,53 @@ A verified contact's profile may carry `relay.primary` (`{server id}@{host}`): p
 B0 = 1024;  B(k+1) = ceil(7 * B(k) / 5)      pad to the smallest bucket >= length
 stop at 2^24 (16 MiB)
 ```
+
+The ladder is exact integer arithmetic, so every implementation gets the same buckets:
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+fn bucket(len: usize) -> usize {
+    let mut b = 1024usize;
+    while b < len && b < (1 << 24) {
+        b = (b * 7).div_ceil(5);
+    }
+    b
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+func bucket(n int) int {
+	b := 1024
+	for b < n && b < 1<<24 {
+		b = (b*7 + 4) / 5 // ceil(7/5)
+	}
+	return b
+}
+```
+</TabItem>
+<TabItem label="C">
+```c
+static size_t bucket(size_t n) {
+    size_t b = 1024;
+    while (b < n && b < (1u << 24)) b = (b * 7 + 4) / 5;
+    return b;
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+def bucket(n: int) -> int:
+    b = 1024
+    while b < n and b < 1 << 24:
+        b = -(-b * 7 // 5)   # ceil
+    return b
+```
+</TabItem>
+</Tabs>
+
+**Check:** `bucket(1024) == 1024`, `bucket(1025) == 1434`, and all four languages agree on every length up to 2^24.
 
 Add content label 13 (zero octets) so the **re-encoded** content lands on a bucket (§10.2), and manifest label 19 `padded_size` for attachments (§10.3). All content types are padded alike, so the type is not guessable from size.
 

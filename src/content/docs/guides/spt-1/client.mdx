@@ -166,6 +166,70 @@ chunk AAD:   ["Stillpost SPT/1 attachment", 1, file ID, index, count, chunk plai
               length, manifest hash]                        (§14.3)
 ```
 
+The nonce is pure arithmetic, and the AAD is a canonical CBOR array your CBOR
+library builds:
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+fn chunk_nonce(prefix: &[u8; 8], index: u32) -> [u8; 12] {
+    let mut n = [0u8; 12];
+    n[..8].copy_from_slice(prefix);
+    n[8..].copy_from_slice(&index.to_be_bytes());
+    n
+}
+
+// AAD: ciborium::Value::Array of the seven items, in order.
+let aad = ciborium::Value::Array(vec![
+    "Stillpost SPT/1 attachment".into(),
+    1u64.into(), file_id.into(), index.into(), count.into(),
+    (plain_chunk.len() as u64).into(), manifest_hash.into(),
+]).into();
+```
+</TabItem>
+<TabItem label="Go">
+```go
+func chunkNonce(prefix [8]byte, index uint32) [12]byte {
+	var n [12]byte
+	copy(n[:8], prefix[:])
+	binary.BigEndian.PutUint32(n[8:], index)
+	return n
+}
+
+// AAD: one CBOR array of the seven items, in order.
+aad, _ := cbor.Marshal([]any{
+	"Stillpost SPT/1 attachment", uint64(1), fileID, index, count,
+	uint64(len(plainChunk)), manifestHash,
+})
+```
+</TabItem>
+<TabItem label="C (OpenSSL)">
+```c
+static void chunk_nonce(const unsigned char prefix[8], uint32_t index, unsigned char n[12]) {
+    memcpy(n, prefix, 8);
+    n[8] = (unsigned char)(index >> 24);
+    n[9] = (unsigned char)(index >> 16);
+    n[10] = (unsigned char)(index >> 8);
+    n[11] = (unsigned char)index;
+}
+
+/* AAD: encode the canonical CBOR array with libcbor:
+ * ["Stillpost SPT/1 attachment", 1, file_id, index, count, plain_len, manifest_hash] */
+```
+</TabItem>
+<TabItem label="Python">
+```python
+def chunk_nonce(prefix: bytes, index: int) -> bytes:
+    return prefix[:8] + index.to_bytes(4, "big")
+
+aad = cbor2.dumps(
+    ["Stillpost SPT/1 attachment", 1, file_id, index, count, len(plain_chunk), manifest_hash],
+    canonical=True,
+)
+```
+</TabItem>
+</Tabs>
+
 The manifest core (§14.7) carries version, file ID, key, prefix, chunk size, count, size,
 plaintext SHA-384, name, media type and expiry, and travels inside the peer message (§14.4).
 Verify every chunk and the final digest before saving (§14.6).
