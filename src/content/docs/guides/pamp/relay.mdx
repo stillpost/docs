@@ -1,91 +1,146 @@
 ---
 title: Implementing a relay
-description: A step-by-step home, for SPT/1 and PAMP, with or without the libraries.
+description: A PAMP home from the drafts alone, step by step, in Rust, Go, C and Python.
 ---
+
+This is a PAMP home (relay) built from the drafts only - no library, in any language. Each
+step cites the draft that fixes it, shows code where the wire is exact, and ends with a
+check. The normative text is the [relay draft](/specs/pamp/relay/) with the
+[core](/specs/pamp/core/), [locator](/specs/pamp/locator/) and [https](/specs/pamp/https/)
+drafts.
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-A **home** (relay) stores sealed envelopes and serves a locator log. It cannot read
-messages: it holds ciphertext, mailbox tokens and capability *hashes*. This page is the
-build order. Each step says what to do, shows an example, cites the draft, and ends with a
-check you can run.
+## Step 0: primitives
 
-## Before you start
-
-The normative text is the [relay draft](/specs/pamp/relay/). You also need the
-[core draft](/specs/pamp/core/) (§Identity for keys) and the [locator draft](/specs/pamp/locator/).
-For SPT/1 and SPT/1.1, the specifications are [here](/specs/spt-1/) and [here](/specs/spt-1-1/).
-
-## Step 0: run the reference first
-
-Before writing one, run one, and look at what it answers.
-
-```sh
-PAMP_HOME_KEY=$(python3 -c "import os; print(os.urandom(153).hex())") \
-PAMP_STORE=/tmp/pamp.db \
-cargo run -p stillpost-relay -- 127.0.0.1:8080
-
-curl -s http://127.0.0.1:8080/pamp/v1/home-key | wc -c     # 4217
-curl -s http://127.0.0.1:8080/pamp/v1/canary | xxd | head
-curl -s -X POST http://127.0.0.1:8080/pamp/v1/deposit --data-binary @/dev/null \
-  -H 'content-type: application/cbor' -i | head -3
-```
-**Check:** the home key is 4217 bytes, and an empty deposit is a structured error, not a crash.
+Same table as the [client guide](/guides/pamp/client/), Step 0: SHA-512, HMAC, HKDF-SHA-512,
+AES-256-GCM, ML-DSA-87, ML-KEM-1024, Ed448, and deterministic CBOR. Wrap them; never write
+them.
 
 ## Step 1: the home key
 
-A home is one long-term hybrid key (Ed448 + ML-DSA-87 for signing, ML-KEM-1024 in the same
-key material), from a 153-byte seed (57 Ed448, 32 ML-DSA, 64 ML-KEM: core draft, §Identity;
-relay draft, §home-key).
+A home is one long-term hybrid key (relay draft, §home-key): ML-DSA-87 + Ed448 to sign,
+ML-KEM-1024 to decapsulate, all from a 153-byte seed (57 Ed448 + 32 ML-DSA + 64 ML-KEM).
+The public encoding is 4217 bytes (2592 ML-DSA + 57 Ed448 + 1568 ML-KEM, in the draft's
+order); serve it verbatim and never regenerate it.
 
+The ML-DSA and ML-KEM parts are exactly the client guide's Step 3. The Ed448 part:
+
+<Tabs>
+<TabItem label="Rust">
 ```rust
-use stillpost_relay::Relay;
-let seed = std::env::var("PAMP_HOME_KEY")?;   // persist it: clients pin the public key
-let relay = Relay::new().with_home_key(&hex::decode(seed)?)?;
+use ed448_goldilocks::{Ed448, Scalar};
+// A keypair from 57 random bytes, as the root seed holds them.
+let sk = ed448_goldilocks::PrivateKey::from_bytes(&seed[..57])?;
+let pk = sk.public_key();
 ```
+</TabItem>
+<TabItem label="Go">
+```go
+import (
+	"crypto/rand"
+	"github.com/cloudflare/circl/sign/ed448"
+)
 
-Serve the canonical encoding verbatim at `GET /pamp/v1/home-key`; the home id in acks is
-`SHA-512(pk)[0..32]`.
+func ed448Key() (ed448.PublicKey, ed448.PrivateKey) {
+	pk, sk, _ := ed448.GenerateKey(rand.Reader)
+	return pk, sk
+}
+```
+</TabItem>
+<TabItem label="C (OpenSSL)">
+```c
+#include <openssl/evp.h>
 
-**Check:** two restarts with the same seed serve the same bytes; a client that pinned the
-first accepts the second.
+EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED448, NULL);
+EVP_PKEY *sk = NULL;
+EVP_PKEY_keygen_init(ctx);
+EVP_PKEY_keygen(ctx, &sk);
+EVP_PKEY_CTX_free(ctx);
+/* size_t len = 57; EVP_PKEY_get_raw_public_key(sk, out, &len); */
+```
+</TabItem>
+<TabItem label="Python">
+```python
+from cryptography.hazmat.primitives.asymmetric.ed448 import Ed448PrivateKey
 
-## Step 2: the transport and errors
+sk = Ed448PrivateKey.generate()
+pk = sk.public_key()
+```
+</TabItem>
+</Tabs>
 
-HTTPS with TLS 1.3 only, no 0-RTT (relay draft, §TLS). Bodies are deterministic CBOR.
-Errors are `{1: code, 2: title, 3: detail}` with the draft's codes:
+**Check:** two restarts with the same seed serve identical `/pamp/v1/home-key` bytes, and a client that pinned the first accepts the second.
 
-| Code | HTTP | Meaning |
-|---|---|---|
-| 4 | 400 | bad request |
-| 5 | 404 | not found |
-| 6 | 429 | rate limited (with `Retry-After`) |
-| 7, 11 | 400 | invalid |
-| 8 | 409 | conflict (a stale locator version) |
-| 9 | 404 | no such mailbox or record |
-| 10 | 500 | internal |
-| 12 | 415 | unsupported media type |
+## Step 2: the transport and the error map
 
+HTTPS with TLS 1.3 only and no 0-RTT (relay draft, §TLS). Bodies are deterministic CBOR;
+errors are `{1: code, 2: title, 3: detail}` with the draft's codes (4 bad request, 5/9 not
+found, 6 rate limited, 7/11 invalid, 8 conflict, 10 internal, 12 unsupported media type),
+and `429` carries `Retry-After`.
+
+<Tabs>
+<TabItem label="Rust">
 ```rust
-// HTTP 400 with this CBOR body.
-let body = pamp::cbor::encode(&pamp::cbor::Value::Map(vec![
-    (pamp::cbor::Value::Uint(1), pamp::cbor::Value::Uint(7)),
-    (pamp::cbor::Value::Uint(2), pamp::cbor::Value::Text("invalid".into())),
-    (pamp::cbor::Value::Uint(3), pamp::cbor::Value::Text("the envelope does not fit its size class".into())),
-]))?;
+// {1: code, 2: title, 3: detail}, canonical: integer keys in order,
+// text as a CBOR text string (short form under 24 bytes, else 0x78 n).
+fn text(s: &str) -> Vec<u8> {
+    let n = s.len();
+    let mut v = if n < 24 { vec![0x60 | n as u8] } else { vec![0x78, n as u8] };
+    v.extend_from_slice(s.as_bytes());
+    v
+}
+
+fn error_map(code: u8, title: &str, detail: &str) -> Vec<u8> {
+    let mut out = vec![0xa3, 0x01, code, 0x02];
+    out.extend(text(title));
+    out.push(0x03);
+    out.extend(text(detail));
+    out
+}
 ```
-**Check:** `curl -i` on a malformed body shows the CBOR error, not an HTML page.
+</TabItem>
+<TabItem label="Go">
+```go
+func errorMap(code uint64, title, detail string) []byte {
+	b, _ := cbor.Marshal(map[uint64]any{1: code, 2: title, 3: detail})
+	return b
+}
+```
+</TabItem>
+<TabItem label="C (libcbor)">
+```c
+cbor_item_t *m = cbor_new_definite_map(3);
+uint64_t code = 7;
+cbor_map_add(m, (struct cbor_pair){ .key = cbor_move(cbor_build_uint64(1)),
+                                   .value = cbor_move(cbor_build_uint64(code)) });
+cbor_map_add(m, (struct cbor_pair){ .key = cbor_move(cbor_build_uint64(2)),
+                                   .value = cbor_move(cbor_build_string("invalid")) });
+unsigned char *buf; size_t n, len = 0;
+cbor_serialize_alloc(m, &buf, &n, &len);   /* canonical order is the map builder's job */
+```
+</TabItem>
+<TabItem label="Python">
+```python
+import cbor2
+
+def error_map(code: int, title: str, detail: str) -> bytes:
+    return cbor2.dumps({1: code, 2: title, 3: detail}, canonical=True)
+```
+</TabItem>
+</Tabs>
+
+**Check:** a malformed request gets this map with `Content-Type: application/cbor`, never HTML.
 
 ## Step 3: mailboxes
 
-Store entries per 32-byte mailbox token. You never see the key it came from:
+Index entries by 32-byte mailbox token; never store the key it came from:
 
 ```
 token = HMAC-SHA-512(k_mbox, "pamp/mailbox/1" || recipient || home-id || uint64(epoch) || 0x01)[0..32]
 ```
 
-`recipient` is the raw identifier: 48 bytes for an account, 16 for a device. Any language
-computes the same token:
+`recipient` is 48 bytes for an account, 16 for a device.
 
 <Tabs>
 <TabItem label="Rust">
@@ -104,12 +159,6 @@ fn mailbox_token(k: &[u8; 32], recipient: &[u8], home_id: &[u8; 32], epoch: u64)
 </TabItem>
 <TabItem label="Go">
 ```go
-import (
-	"crypto/hmac"
-	"crypto/sha512"
-	"encoding/binary"
-)
-
 func mailboxToken(k, recipient, homeID []byte, epoch uint64) [32]byte {
 	m := hmac.New(sha512.New, k)
 	m.Write([]byte("pamp/mailbox/1"))
@@ -143,40 +192,29 @@ static void mailbox_token(const unsigned char k[32], const unsigned char *rcpt, 
 }
 ```
 </TabItem>
+<TabItem label="Python">
+```python
+import hashlib, hmac
+
+def mailbox_token(k: bytes, recipient: bytes, home_id: bytes, epoch: int) -> bytes:
+    msg = b"pamp/mailbox/1" + recipient + home_id + epoch.to_bytes(8, "big") + b"\x01"
+    return hmac.new(k, msg, hashlib.sha512).digest()[:32]
+```
+</TabItem>
 </Tabs>
 
-```rust
-struct Mailbox {
-    next_seq: u64,
-    entries: Vec<Entry>,        // seq, envelope bytes, acked_by, marked
-    devices: Vec<([u8; 32], u64)>, // capability hashes, expiry
-}
-struct Entry {
-    seq: u64,
-    envelope: Vec<u8>,
-    acked_by: Vec<[u8; 32]>,
-    marked: bool,              // retention: two generations
-}
-```
-**Check:** after a `deposit`, `fetch` with the read capability returns the envelope; a second token returns nothing.
+**Check:** a deposit to one token is invisible to a fetch with another.
 
 ## Step 4: capabilities
 
-A client sends a capability (32 random bytes) with a scope, an expiry and a mailbox; you
-compute `SHA-512(cap)[0..32]` yourself and store only that, bound to the token and scope
-(relay draft, §capability-issue). Never log the capability.
-
-```rust
-fn cap_hash(cap: &[u8; 32]) -> [u8; 32] {
-    let d = sha2::Sha512::digest(cap);
-    d[..32].try_into().unwrap()
-}
-```
+Store only the hash, bound to the mailbox, a scope and an expiry (relay draft,
+§capability-issue). Scopes in the reference: deposit (1), read (2).
 
 <Tabs>
 <TabItem label="Rust">
 ```rust
 fn cap_hash(cap: &[u8; 32]) -> [u8; 32] {
+    use sha2::Digest;
     sha2::Sha512::digest(cap)[..32].try_into().unwrap()
 }
 ```
@@ -193,9 +231,6 @@ func capHash(cap []byte) [32]byte {
 </TabItem>
 <TabItem label="C (OpenSSL)">
 ```c
-#include <openssl/evp.h>
-#include <string.h>
-
 static void cap_hash(const unsigned char cap[32], unsigned char out[32]) {
     unsigned char d[64];
     unsigned int n = 0;
@@ -204,94 +239,125 @@ static void cap_hash(const unsigned char cap[32], unsigned char out[32]) {
 }
 ```
 </TabItem>
+<TabItem label="Python">
+```python
+import hashlib
+
+def cap_hash(cap: bytes) -> bytes:
+    return hashlib.sha512(cap).digest()[:32]
+```
+</TabItem>
 </Tabs>
-Scopes: deposit (1) and read (2) in the reference implementation.
-**Check:** a capability for mailbox A is refused on mailbox B, and an expired one is refused everywhere.
 
-## Step 5: deposit, and the signed acknowledgement
+**Check:** a capability for mailbox A is refused on B, and an expired one everywhere.
 
-`POST /pamp/v1/deposit` takes `{1: mailbox-token, 2: capability?, 3: envelope}`. In order:
+## Step 5: deposit and the size class
 
-1. The envelope's token equals the request's.
-2. `fits_class(body.len(), size_class)`: the padded body is no larger than its class
-   (256, 1024, 4096, 16384, 65536, 262144, 1048576).
-3. The capability hash is bound to this mailbox with the deposit scope, and is live.
-4. An identical body already stored returns its old ack (idempotent).
-5. Else store it with the next sequence.
-6. Sign the ack: `{1: seq, 2: sig, 3: time-bucket}` over the canonical six-field input.
+`POST /pamp/v1/deposit` with `{1: mailbox-token, 2: capability?, 3: envelope}`. The size class
+check is exact arithmetic: the seven classes are 256, 1024, 4096, 16384, 65536, 262144 and
+1048576 bytes, and a body must fit its class (relay draft, §deposit).
 
+<Tabs>
+<TabItem label="Rust">
 ```rust
-let bucket = now_secs() / 60;
-let input = pamp::ack_input(&home_id, seq, &envelope.body, bucket, &mailbox_token)?;
-let ack = pamp::Ack { seq, sig: pamp::crypto::root_sign(&home_key, &input), time_bucket: bucket };
+const BUCKETS: [usize; 7] = [256, 1024, 4096, 16_384, 65_536, 262_144, 1_048_576];
+fn fits_class(len: usize, class: u64) -> bool {
+    BUCKETS.get(class as usize).is_some_and(|b| len <= *b)
+}
 ```
-**Check:** the client verifies the ack under the pinned home key; flip one byte of the body and it refuses.
+</TabItem>
+<TabItem label="Go">
+```go
+var buckets = [7]int{256, 1024, 4096, 16384, 65536, 262144, 1048576}
 
-## Step 6: fetch and ack
-
-`fetch` takes `{1: token, 2: capability?, 3: from_counter}` and returns envelopes above the
-counter, and only this token's (relay draft, §fetch). `ack` marks one entry acknowledged by
-the capability hash; when every bound device capability has acknowledged it, delete it.
-
-**Check:** two devices of one account each ack; the entry goes only after both.
-
-## Step 7: the locator log
-
-This is the part clients depend on for their security (locator draft).
-
-- **The label:** `pamp::kt_label(account_id)`, a public function of the account id.
-- **The log:** append-only, Merkle-hashed. Each append stores a leaf (the record bytes).
-- **Signed heads:** `{1: "pamp/kt/head/1", 2: size, 3: root}` signed by the home key.
-- **`locator-publish`:** verify the record's signature and that its version is above every
-  version seen (else `409`, code 8: `version_stale`). A record with an effective time is
-  *staged*: keep serving the current one until then (locator draft, §Staged updates).
-- **`locator-resolve`:** contact token to label.
-- **`locator-get`:** `{label, include proof, known size}` to record + head + optional staged.
-
-```rust
-// what a client does with your answer (locator draft, "Resolution"):
-resp.head.verify(&pinned_home_key)?;
-pamp::verify_locator_proof(&resp.record, &resp.head.head, remembered_head)?;
-resp.record.verify_signature(now_secs())?;
+func fitsClass(n int, class uint64) bool {
+	return class < 7 && n <= buckets[class]
+}
 ```
-**Check:** a record published at version N, then N-1 again, is refused; a client's remembered head makes a rolled-back tree fail the proof.
+</TabItem>
+<TabItem label="C">
+```c
+static const size_t buckets[7] = {256, 1024, 4096, 16384, 65536, 262144, 1048576};
+static int fits_class(size_t n, uint64_t class) {
+    return class < 7 && n <= buckets[class];
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+BUCKETS = [256, 1024, 4096, 16_384, 65_536, 262_144, 1_048_576]
 
-## Step 8: statements (canary and disclosure)
+def fits_class(n: int, cls: int) -> bool:
+    return cls < len(BUCKETS) and n <= BUCKETS[cls]
+```
+</TabItem>
+</Tabs>
 
-```sh
-stillpost-relay canary        # chains onto the last: {1,2,?3 sequence,?4 previous hash}
-stillpost-relay canary-age    # exit 1 when due; never signs
-stillpost-relay disclose <mailbox-token-hex>...
+Then: capability check, identical-body dedupe (return the old ack), store at the next sequence,
+and sign the acknowledgement (Step 6).
+
+**Check:** a body one byte over its class is refused with code 7; an identical resubmit returns the same sequence.
+
+## Step 6: the signed acknowledgement
+
+Every deposit is answered `{1: seq, 2: sig, 3: time-bucket}` (relay draft, §ack). The signature
+is the home key's hybrid signature over the deterministic CBOR of the six-field input map the
+draft fixes: the home id, the sequence, the envelope body, the time bucket and the mailbox
+token, under the ack label. Do not invent the field order: take the draft's table, encode
+canonically, sign with Ed448 and ML-DSA-87, and concatenate as the draft says.
+
+```text
+ack input (relay draft, §ack): a CBOR map of six fields, the label first
+ack     = { 1: seq, 2: sig, 3: time-bucket }
+verify  = the client rebuilds the same input from the request it sent
 ```
 
-Serve the signed canary at `GET /pamp/v1/canary` and disclosures as a CBOR array at
-`GET /pamp/v1/disclosures`. A disclosure burns its mailboxes at once (relay draft,
-§Canary and seizure disclosure). With `PAMP_CANARY_KEY`, only the operator's offline key
-may sign canaries (`canary-keygen`, `canary-sign`, `canary-submit`).
+**Check:** the client's verifier accepts your ack and rejects one byte changed.
 
-**Check:** a canary older than the deadline makes the reference client refuse the home.
+## Step 7: fetch and ack
 
-## Step 9: retention, limits, push
+`fetch` takes `{1: token, 2: capability?, 3: from-counter}` and returns only this token's
+envelopes above the counter. `ack` marks an entry acknowledged by the capability hash; delete
+it once every bound device capability has acknowledged (relay draft, §ack).
 
-- **Retention:** two generations, mark and sweep (relay draft, §Retention).
-- **Limits:** per-IP and per-capability, answering `429` with `Retry-After` (relay draft, §Rate limits).
-- **Push wake-ups:** empty POSTs to the stored endpoint, never envelope data
-  (relay draft, §Push wake-up); check the endpoint is HTTPS and globally routable.
+**Check:** with two device capabilities, the entry survives until both ack.
 
-## Step 10: SPT/1 and SPT/1.1 beside it
+## Step 8: the locator log
 
-The two protocols share the hostname, not the wire. The SPT relay serves
-`GET /v1/descriptor`, `POST /v1/control` and `GET /v1/stream` (see the [SPT/1 spec](/specs/spt-1/)),
-and TURN for calls. In the reference deployment the Rust PAMP home takes the public port
-and forwards everything else to the Go relay.
+- **Label:** `kt_label(account id)`, public.
+- **Log:** append-only and Merkle-hashed; each entry is a record.
+- **Head:** `{1: "pamp/kt/head/1", 2: size, 3: root}`, signed by the home key.
+- **`locator-publish`:** verify the record's signature, require a version above every one
+  seen (else 409, code 8), and keep a staged record staged until its effective time
+  (locator draft, §Staged updates and the veto window).
+- **`locator-resolve`:** token to label. **`locator-get`:** `{label, include proof, known size}`.
 
-## Step 11: test it
+**Check:** a lower version after a higher one is refused, and a client's remembered head makes a rolled-back tree fail its proof.
 
-```sh
-# The conformance vectors of the protocol repository.
-ls ../protocol/testvectors
-# Differential testing (properties draft, IMPL-2): the same random traces on two
-# independent relays must return identical results.
+## Step 9: canary and disclosure
+
 ```
-Also: run the client's probes (they check acks, the log, the canary and the disclosures
-from outside), and try a real client against your home: `:home add http://127.0.0.1:8080`.
+canary = { 1: "pamp/canary/1", 2: time-bucket, ? 3: sequence, ? 4: previous hash }
+signed-statement = { 1: statement, 2: home signature }
+```
+
+Serve it at `GET /pamp/v1/canary`; serve disclosures as a CBOR array at
+`GET /pamp/v1/disclosures`. Sign canaries only by an operator action, chain each onto the
+last, and burn disclosed mailboxes at once (relay draft, §Canary and seizure disclosure).
+
+**Check:** a canary older than the deadline makes a client refuse the home.
+
+## Step 10: limits, retention, push
+
+Enforce the draft's limits (rate limits with `Retry-After`), keep envelopes two generations at most, and send push wake-ups that never carry envelope data (relay draft, §Retention, §Push wake-up).
+
+## Step 11: SPT/1 and SPT/1.1 beside it
+
+The same hostname can serve both protocols: PAMP under `/pamp/v1/*`, SPT under `/v1/*`
+(descriptor, control, stream). See the [SPT/1 relay guide](/guides/spt-1/relay/).
+
+## Step 12: test it
+
+- The vectors in the protocol repository.
+- Differential testing against a second implementation on random traces (properties draft, IMPL-2).
+- Your own client: point it at `http://127.0.0.1:8080` and publish a record.
