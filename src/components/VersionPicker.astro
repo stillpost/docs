@@ -1,18 +1,64 @@
 ---
-// The protocol version picker: it switches the version segment of the
-// path and keeps the rest, so /guides/pamp/relay/ goes to
-// /guides/spt-1/relay/. Starlight has no built-in versioning (unlike
-// Docusaurus), so versions are path trees and this is the picker.
+// The protocol version picker. Starlight has no built-in versioning
+// (Docusaurus does), so versions are path trees and this is the picker.
+//
+// It maps the CURRENT page onto each version at build time: the rest of
+// the path after the version segment is kept when that page exists in
+// the other version, and otherwise the nearest existing ancestor is
+// used (finally the version's own index). So changing version from any
+// page lands you in the same place of another version's docs, never in
+// a 404, and each version reads on its own.
+import { readdirSync } from 'node:fs';
+
 const versions = [
-  { id: 'spt-1', label: 'SPT/1 (Amanita)' },
-  { id: 'spt-1-1', label: 'SPT/1.1 (Boletus)' },
   { id: 'pamp', label: 'PAMP (-00)' },
+  { id: 'spt-1-1', label: 'SPT/1.1 (Boletus)' },
+  { id: 'spt-1', label: 'SPT/1 (Amanita)' },
 ];
-const path = Astro.url.pathname;
-const m = path.match(/^\/(guides|specs)\/(spt-1|spt-1-1|pamp)(\/.*)?$/);
-const root = m ? `/${m[1]}` : '/specs';
-const rest = (m && m[3]) || '/';
-const here = m ? m[2] : '';
+
+// Every route the content tree holds, as the built site will have it.
+const routes = new Set();
+const walk = (dir, prefix) => {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    const p = `${dir}/${e.name}`;
+    if (e.isDirectory()) walk(p, `${prefix}${e.name}/`);
+    else if (/\.mdx?$/.test(e.name)) {
+      const stem = e.name.replace(/\.mdx?$/, '');
+      routes.add(stem === 'index' ? prefix : `${prefix}${stem}/`);
+    }
+  }
+};
+walk('src/content/docs', '/');
+
+const here = Astro.url.pathname;
+const m = here.match(/^\/(guides|specs)\/(spt-1|spt-1-1|pamp)(\/.*)$/);
+const section = m ? m[1] : null;
+const current = m ? m[2] : null;
+const rest = m ? m[3] : '/';
+
+// The nearest existing page for a candidate path.
+const settle = (candidate) => {
+  let p = candidate;
+  while (p.length > 1) {
+    if (routes.has(p)) return p;
+    p = p.replace(/[^/]+\/$/, '');
+  }
+  return `/${section || 'specs'}/${current}/`;
+};
+
+const targets = versions.map((v) => {
+  if (!section) {
+    return { ...v, href: `/specs/${v.id}/` };
+  }
+  return { ...v, href: settle(`/${section}/${v.id}${rest}`) };
+});
+const onThis = current;
 ---
 <div style="margin: 1rem 0; padding: .8rem 1rem; border: 1px solid var(--sl-color-hairline); border-radius: .5rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;">
   <strong style="white-space: nowrap;">Protocol version</strong>
@@ -21,14 +67,14 @@ const here = m ? m[2] : '';
     style="padding: .35rem .6rem; border-radius: .4rem; background: var(--sl-color-bg); color: var(--sl-color-text); border: 1px solid var(--sl-color-hairline);"
   >
     {
-      versions.map((v) => (
-        <option value={`${root}/${v.id}${rest}`} selected={here === v.id}>
+      targets.map((v) => (
+        <option value={v.href} selected={onThis === v.id}>
           {v.label}
         </option>
       ))
     }
   </select>
   <span style="color: var(--sl-color-gray-3); font-size: .85em;">
-    Each version is its own protocol: its own guides, and its own normative text.
+    Each version is its own protocol: its own guides, explanations and normative text. The picker keeps your place.
   </span>
 </div>
