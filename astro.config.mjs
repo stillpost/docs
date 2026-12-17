@@ -41,6 +41,15 @@ export default defineConfig({
           label: 'Libraries',
           items: [{ label: 'The libraries', slug: 'libraries' }],
         },
+        {
+          label: 'Understanding',
+          items: [
+            { label: 'Architecture', slug: 'understand/architecture' },
+            { label: 'Properties', slug: 'understand/properties' },
+            { label: 'Threat model', slug: 'understand/threat-model' },
+          ],
+        },
+        { label: 'FAQ', slug: 'faq' },
       ],
     }),
   ],

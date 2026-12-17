@@ -1,0 +1,30 @@
+---
+title: Threat model
+description: What Stillpost defends against, and what it does not.
+---
+
+The architecture and security considerations sections of the drafts are the source; this is the
+shape of them.
+
+## Defended against
+
+- **The home reading messages.** Everything is sealed end to end; a home holds ciphertext.
+- **A home lying about the log.** Signed heads, proofs and pinned keys, with split-view
+  evidence from gossip.
+- **A home going silent or being coerced.** Canaries (signed by the operator, chained, with a
+  deadline) and seizure disclosures; a stale canary means migrate.
+- **A stolen device.** Leases expire, devices are revoked, the sync key rotates.
+- **Traffic shaping.** Envelopes are padded to size classes, so length is not content.
+- **A stolen identity** in the post-quantum era: hybrid KEM and signatures throughout.
+
+## Not defended against
+
+- **A global observer correlating traffic.** Shaping bounds it; it does not remove it.
+- **Compromising the device while it is unlocked**, or the person being coerced.
+- **Losing the recovery phrase.** It is the only way back, and it is deliberately never stored.
+- **Legacy protocol weaknesses** in SPT/1 (the protocol family page says which is which).
+
+## Trust boundaries
+
+You trust your own devices, the terminal you run in, and the libraries you build against.
+You do **not** have to trust any home, and there is no default one.

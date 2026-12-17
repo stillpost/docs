@@ -1,0 +1,30 @@
+# docs.stillpost.dev is deployed by CI: a build must pass before anything
+# goes out, and nobody deploys from a laptop. Secrets needed:
+#   VERCEL_TOKEN      a Vercel token with access to the docs project
+#   VERCEL_ORG_ID     the team id
+#   VERCEL_PROJECT_ID the stillpost-docs project id
+name: Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: deploy
+        if: env.VERCEL_TOKEN != ''
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: npx vercel@latest deploy dist --prod --yes --token "$VERCEL_TOKEN"

@@ -1,0 +1,28 @@
+---
+title: Properties
+description: What PAMP promises, and what is proved versus implemented.
+---
+
+The properties document names each guarantee with an ID, and keeps two kinds
+apart, as it insists:
+
+- **artifact**: something exists (a proof, a test, an implementation).
+- **target**: the statement exists, the artifact does not yet.
+
+Nothing may be cited with a status it does not have.
+
+| ID | Claim | Status in the reference work |
+|---|---|---|
+| CONF-1 | A home cannot read message content | Implemented (sealed envelopes); the core proof is open |
+| AUTH-1 | Messages are authenticated to the session | Implemented |
+| FS-1 / PCS-1 | Forward secrecy / post-compromise security | Implemented (ratchet + healing); proofs open |
+| PAIR-1/2 | Pairing authenticates the bundle; the PSK is single-use | Implemented; Tamarin proof open |
+| ROOM-* | Rooms' deniability and consistency | Denial proof verified (`rooms-deny.spthy`); the rest open |
+| SYNC-1 | Sync rollback is detected | Implemented and tested |
+| ABUSE-1 | Abuse reports are deniable | Implemented and tested |
+| META-3 | Size and time classes are independent of content | Padding implemented; the exhaustive independence test is open |
+| PROBE-1 | Every relay MUST has a client probe | Mostly implemented; a rule-by-rule audit is open |
+| IMPL-2 | Differential testing against an independent relay | Open (needs a second implementation) |
+
+The authoritative list is the properties draft, and the implementation status is in
+`pamp-spec/STATUS.md`. Treat this page as a summary that can lag; the source cannot.

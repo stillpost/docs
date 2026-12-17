@@ -1,0 +1,50 @@
+---
+title: Architecture
+description: "How the pieces fit: accounts, homes, devices, the log and the bearers."
+---
+
+Stillpost is built from a few ideas, and every document is one of them made precise.
+
+## Accounts are keys
+
+An account is a root key (from the 24-word recovery phrase) and the public
+identity derived from it: a 48-byte account id. There is no server-side account, no
+signup, no password. A device holds the account's device keys; the root key is kept only
+while a root-signed action is done.
+
+## Homes
+
+A **home** (relay) stores sealed envelopes and runs a locator log. An account has as many
+as the user adds, and **none by default**: nothing is assumed about where your mail is.
+A home cannot read messages; it sees ciphertext, mailbox tokens and capability hashes.
+
+## Devices
+
+One account, many devices, each with its own signing and KEM keys, listed in the account's
+**roster**. The roster is signed by the root key or by a current device (which chains back
+to a root-signed roster). Devices pair with a code, share a sync blob, and can be revoked
+(retired, or compromised with a wipe request).
+
+## Sessions
+
+Two devices (of different accounts, or of one account) run a key schedule from a hybrid KEM
+secret (plus the pairing PSK when they were paired), then a hash ratchet with healing on
+rekey. The protocol never sends a message key twice.
+
+## The locator and its log
+
+Your contact code is a token derived from your account id and a salt. A home's
+**locator log** maps that label to your signed locator record (homes, roster, intro key),
+with Merkle proofs and signed heads, so clients can verify what they're served and detect
+a home that splits views.
+
+## Bearers
+
+Messages are envelopes: sealed body plus a mailbox token, size class and time class.
+They travel over HTTPS (to homes), BLE, LoRa, envelope files, and onion hops. Padding to
+size classes hides length; the content type is inside the seal.
+
+## What the relay cannot see
+
+Not the sender, recipient, content type, group, or plaintext: only tokens, classes and
+ciphertext. The [properties](/understand/properties/) page says what that buys, with the status of each claim.

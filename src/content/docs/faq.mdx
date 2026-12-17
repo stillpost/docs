@@ -1,0 +1,29 @@
+---
+title: FAQ
+description: Short answers to the questions that come up first.
+---
+
+**Do I need a relay/home?** No. An account starts with none; messages can travel by envelope
+file, BLE or LoRa. A home stores your mail while you're offline and runs your locator log.
+
+**Which home should I use?** One you trust for availability, not for confidentiality: it
+cannot read your mail. Add more than one if you want. There is no default.
+
+**What if I lose my device?** Recover with the 24-word phrase on a new device; it revokes the
+lost one. If you lose every device *and* the phrase, the account is gone: nobody can reset it.
+
+**Where is my recovery phrase stored?** Nowhere. It is shown once, and again only if a session
+still holds it. You can copy or save it encrypted from `:recovery`.
+
+**Is there a server that knows who I am?** No account server exists. Homes see mailbox tokens,
+not names; your record is a key, not a profile.
+
+**Which protocol version should I implement?** PAMP is current. SPT/1 and SPT/1.1 are the earlier
+generation; a relay publishes what it speaks in its descriptor.
+
+**Can a home be compelled to hand over messages?** It can hand over what it holds: sealed
+envelopes. It cannot decrypt them. A seizure should come with a disclosure that burns the
+affected mailboxes, and a coerced home stops signing fresh canaries.
+
+**Why is a message sometimes "dropped" in the log?** A content type your client does not know
+is dropped and logged, by rule, rather than crashing. Unknown *is* handled.
