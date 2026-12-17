@@ -3,6 +3,8 @@ title: SPT/1 client guide
 description: A Stillpost client for SPT/1, step by step, citing the specification.
 ---
 
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
 This is the SPT/1 client, built in order, citing the
 [SPT/1 specification](/specs/spt-1/).
 
@@ -27,6 +29,77 @@ Generate the device keypairs **before** issuing certificates (§5.4). Certificat
 account ID, device ID, purpose, algorithm, validity, serial and profile, and the signing and
 encryption certificates are never interchangeable (§5.6). The root signs a device manifest
 (§5.7).
+
+A 1:1 conversation is named by both account ids, sorted (§4.6):
+
+```
+conversation_id = SHA-384("Stillpost SPT/1 conversation" || 0x00 || lo || hi)
+```
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+fn conversation_id(a: &[u8; 48], b: &[u8; 48]) -> [u8; 48] {
+    use sha2::{Digest, Sha384};
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    let mut h = Sha384::new();
+    h.update(b"Stillpost SPT/1 conversation");
+    h.update([0u8]);
+    h.update(lo);
+    h.update(hi);
+    h.finalize().into()
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+func conversationID(a, b []byte) [48]byte {
+	lo, hi := a, b
+	if bytes.Compare(lo, hi) > 0 {
+		lo, hi = hi, lo
+	}
+	h := sha512.New384()
+	h.Write([]byte("Stillpost SPT/1 conversation"))
+	h.Write([]byte{0})
+	h.Write(lo)
+	h.Write(hi)
+	var id [48]byte
+	copy(id[:], h.Sum(nil))
+	return id
+}
+```
+</TabItem>
+<TabItem label="C (OpenSSL)">
+```c
+static void conversation_id(const unsigned char a[48], const unsigned char b[48],
+                            unsigned char out[48]) {
+    const unsigned char *lo = memcmp(a, b, 48) <= 0 ? a : b;
+    const unsigned char *hi = lo == a ? b : a;
+    unsigned char zero = 0;
+    unsigned int n = 0;
+    EVP_MD_CTX *c = EVP_MD_CTX_new();
+    EVP_DigestInit_ex(c, EVP_sha384(), NULL);
+    EVP_DigestUpdate(c, "Stillpost SPT/1 conversation", 28);
+    EVP_DigestUpdate(c, &zero, 1);
+    EVP_DigestUpdate(c, lo, 48);
+    EVP_DigestUpdate(c, hi, 48);
+    EVP_DigestFinal_ex(c, out, &n);
+    EVP_MD_CTX_free(c);
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+import hashlib
+
+def conversation_id(a: bytes, b: bytes) -> bytes:
+    lo, hi = sorted([a, b])
+    return hashlib.sha384(b"Stillpost SPT/1 conversation" + b"\x00" + lo + hi).digest()
+```
+</TabItem>
+</Tabs>
+
+**Check:** both sides compute the same id whatever order the two accounts are given in.
 
 ## Step 2: registration
 
