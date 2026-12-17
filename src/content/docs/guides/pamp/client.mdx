@@ -3,6 +3,8 @@ title: Implementing a client
 description: A PAMP client from the key schedule up, step by step, with or without the library.
 ---
 
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
 A client holds an account's keys, talks to homes, and opens and closes sessions with
 contacts and with its own devices. This page is the build order; each step cites the
 [core draft](/specs/pamp/core/) or the draft that fixes it, and ends with a check.
@@ -30,6 +32,76 @@ use stillpost_client::RootAuthority;
 let (authority, phrase) = RootAuthority::generate()?;   // or from_phrase
 let id = pamp::crypto::account_id(&authority.public())?; // 48 bytes
 ```
+
+The id is `SHA-512("pamp/account-id/1" || CBOR(root public key))[..48]`, so any language
+can compute it: the key is 4217 bytes, so its CBOR header is `0x59 hi lo`.
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+use sha2::{Digest, Sha512};
+
+fn account_id(pk: &[u8]) -> [u8; 48] {
+    let mut m = b"pamp/account-id/1".to_vec();
+    match pk.len() {
+        n @ 0..=23 => m.push(0x40 | n as u8),
+        n @ 0..=255 => m.extend([0x58, n as u8]),
+        n => m.extend([0x59, (n >> 8) as u8, n as u8]),
+    }
+    m.extend_from_slice(pk);
+    Sha512::digest(&m)[..48].try_into().unwrap()
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+import "crypto/sha512"
+
+func accountID(pk []byte) [48]byte {
+	m := []byte("pamp/account-id/1")
+	switch n := len(pk); {
+	case n < 24:
+		m = append(m, 0x40|byte(n))
+	case n < 256:
+		m = append(m, 0x58, byte(n))
+	default:
+		m = append(m, 0x59, byte(n>>8), byte(n))
+	}
+	m = append(m, pk...)
+	sum := sha512.Sum512(m)
+	var id [48]byte
+	copy(id[:], sum[:48])
+	return id
+}
+```
+</TabItem>
+<TabItem label="C (OpenSSL)">
+```c
+#include <openssl/evp.h>
+#include <string.h>
+
+/* SHA-512(label || CBOR byte string || pk), the first 48 bytes. */
+static void account_id(const unsigned char *pk, size_t n, unsigned char out[48]) {
+    unsigned char hdr[3];
+    size_t hlen;
+    if (n < 24) { hdr[0] = (unsigned char)(0x40 | n); hlen = 1; }
+    else if (n < 256) { hdr[0] = 0x58; hdr[1] = (unsigned char)n; hlen = 2; }
+    else { hdr[0] = 0x59; hdr[1] = (unsigned char)(n >> 8); hdr[2] = (unsigned char)n; hlen = 3; }
+    static const char label[] = "pamp/account-id/1";
+    unsigned char digest[64];
+    unsigned int dlen = 0;
+    EVP_MD_CTX *c = EVP_MD_CTX_new();
+    EVP_DigestInit_ex(c, EVP_sha512(), NULL);
+    EVP_DigestUpdate(c, label, sizeof label - 1);
+    EVP_DigestUpdate(c, hdr, hlen);
+    EVP_DigestUpdate(c, pk, n);
+    EVP_DigestFinal_ex(c, digest, &dlen);
+    EVP_MD_CTX_free(c);
+    memcpy(out, digest, 48);
+}
+```
+</TabItem>
+</Tabs>
 
 Store the device keys (in the platform keystore: Keychain, Credential Manager, Secret
 Service), and **never** the phrase (devices draft: no keychain, no screenshot, no copy
@@ -127,8 +199,64 @@ K_ck_i+1 = HKDF-Expand(K_ck_i, "pamp/ck/next/1", 64)
 
 ```rust
 let keys = pamp::key_schedule(&a_id, &b_id, &ss_intro, &[0u8; 32]);
-let (k_msg, k_mac) = pamp::message_keys(&keys.k_chain);
 ```
+
+By hand (HKDF with SHA-512: Extract is `HMAC-SHA-512(salt, ikm)`, and each 64-byte
+Expand output is one block):
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+use hkdf::Hkdf;
+use sha2::{Digest, Sha512};
+
+fn key_schedule(a: &[u8; 48], b: &[u8; 48], ss_intro: &[u8], ss_psk: &[u8; 32]) -> ([u8; 64], [u8; 64]) {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    let mut h = Sha512::new();
+    h.update(b"pamp/salt0/1");
+    h.update(lo);
+    h.update(hi);
+    let salt = h.finalize();
+    let mut ikm = ss_intro.to_vec();
+    ikm.extend_from_slice(ss_psk);
+    let hk = Hkdf::<Sha512>::new(Some(&salt), &ikm);
+    let (mut k_root, mut k_ck) = ([0u8; 64], [0u8; 64]);
+    hk.expand(b"pamp/root/1", &mut k_root).unwrap();
+    hk.expand(b"pamp/chain/1", &mut k_ck).unwrap();
+    (k_root, k_ck)
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+import (
+	"bytes"
+	"crypto/hkdf"
+	"crypto/sha512"
+)
+
+func keySchedule(a, b, ssIntro []byte, ssPsk [32]byte) (kRoot, kCk [64]byte) {
+	lo, hi := a, b
+	if bytes.Compare(lo, hi) > 0 {
+		lo, hi = hi, lo
+	}
+	h := sha512.New()
+	h.Write([]byte("pamp/salt0/1"))
+	h.Write(lo)
+	h.Write(hi)
+	salt := h.Sum(nil)
+	ikm := append(append([]byte{}, ssIntro...), ssPsk[:]...)
+	prk, _ := hkdf.Extract(sha512.New, ikm, salt)
+	r, _ := hkdf.Expand(sha512.New, prk, "pamp/root/1", 64)
+	c, _ := hkdf.Expand(sha512.New, prk, "pamp/chain/1", 64)
+	copy(kRoot[:], r)
+	copy(kCk[:], c)
+	return
+}
+```
+</TabItem>
+</Tabs>
+let (k_msg, k_mac) = pamp::message_keys(&keys.k_chain);
 
 Keep one chain per direction (send and receive): with a single chain, messages crossing
 in flight desynchronise the session (a `-01` pin of the reference implementation). Keep

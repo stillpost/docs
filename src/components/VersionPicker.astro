@@ -1,22 +1,19 @@
 ---
-// The protocol version picker. Starlight has no built-in versioning
+// The protocol version picker: a plain drop-down that switches the
+// version segment of the path. Starlight has no built-in versioning
 // (Docusaurus does), so versions are path trees and this is the picker.
-//
 // It maps the CURRENT page onto each version at build time: the rest of
-// the path after the version segment is kept when that page exists in
-// the other version, and otherwise the nearest existing ancestor is
-// used (finally the version's own index). So changing version from any
-// page lands you in the same place of another version's docs, never in
-// a 404, and each version reads on its own.
+// the path is kept when that page exists there, otherwise the nearest
+// existing ancestor is used, so switching never lands on a 404. The
+// choice is remembered, and / sends you to it.
 import { readdirSync } from 'node:fs';
 
 const versions = [
   { id: 'pamp', label: 'PAMP (-00)' },
-  { id: 'spt-1-1', label: 'SPT/1.1 (Boletus)' },
-  { id: 'spt-1', label: 'SPT/1 (Amanita)' },
+  { id: 'spt-1-1', label: 'SPT/1.1' },
+  { id: 'spt-1', label: 'SPT/1' },
 ];
 
-// Every route the content tree holds, as the built site will have it.
 const routes = new Set();
 const walk = (dir, prefix) => {
   let entries;
@@ -42,7 +39,6 @@ const section = m ? m[1] || null : null;
 const current = m ? m[2] || m[3] : null;
 const rest = m ? m[4] || '/' : '/';
 
-// The nearest existing page for a candidate path.
 const settle = (candidate) => {
   let p = candidate;
   while (p.length > 1) {
@@ -57,23 +53,17 @@ const targets = versions.map((v) => {
   if (current) return { ...v, href: settle(`/${v.id}${rest}`) };
   return { ...v, href: `/${v.id}/` };
 });
-const onThis = current;
 ---
-<div style="margin: 1rem 0; padding: .8rem 1rem; border: 1px solid var(--sl-color-hairline); border-radius: .5rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;">
-  <strong style="white-space: nowrap;">Protocol version</strong>
-  <select
-    onchange="localStorage.setItem('sp-version', this.selectedOptions[0].dataset.v); location.href = this.value"
-    style="padding: .35rem .6rem; border-radius: .4rem; background: var(--sl-color-bg); color: var(--sl-color-text); border: 1px solid var(--sl-color-hairline);"
-  >
-    {
-      targets.map((v) => (
-        <option value={v.href} data-v={v.id} selected={onThis === v.id}>
-          {v.label}
-        </option>
-      ))
-    }
-  </select>
-  <span style="color: var(--sl-color-gray-3); font-size: .85em;">
-    Each version is its own protocol: its own guides, explanations and normative text. The picker keeps your place.
-  </span>
-</div>
+<select
+  aria-label="Protocol version"
+  onchange="localStorage.setItem('sp-version', this.selectedOptions[0].dataset.v); location.href = this.value"
+  style="padding: .3rem .5rem; border-radius: .4rem; background: var(--sl-color-bg); color: var(--sl-color-text); border: 1px solid var(--sl-color-hairline); font: inherit;"
+>
+  {
+    targets.map((v) => (
+      <option value={v.href} data-v={v.id} selected={current === v.id}>
+        {v.label}
+      </option>
+    ))
+  }
+</select>
