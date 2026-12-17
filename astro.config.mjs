@@ -63,7 +63,15 @@ function tree(dir, slugRoot) {
       else if (/\.mdx?$/.test(e.name)) {
         const stem = e.name.replace(/\.mdx?$/, '');
         const slug = stem === 'index' ? prefix.replace(/\/$/, '') : `${prefix}${stem}`;
-        entries.push({ stem, slug });
+        // An index page is named by where it sits: the version root is
+        // the overview, a draft's index is the draft (e.g. "core").
+        const name =
+          slug === slugRoot
+            ? 'index'
+            : stem === 'index'
+              ? prefix.replace(/^\/|\/$/g, '').split('/').pop()
+              : stem;
+        entries.push({ stem: name, slug });
       }
     }
   };
