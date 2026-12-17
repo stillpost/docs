@@ -1,23 +1,34 @@
 ---
-// A small version picker: every published protocol version, as a
-// select that navigates to it. The drafts are versioned by filename
-// (-00 today); this lists the versions the site carries.
+// The protocol version picker: it switches the version segment of the
+// path and keeps the rest, so /guides/pamp/relay/ goes to
+// /guides/spt-1/relay/. Starlight has no built-in versioning (unlike
+// Docusaurus), so versions are path trees and this is the picker.
 const versions = [
-  { label: 'SPT/1.1 (Boletus)', href: '/specs/spt-1-1/' },
-  { label: 'SPT/1 (Amanita)', href: '/specs/spt-1/' },
-  { label: 'PAMP (draft -00)', href: '/specs/pamp/' },
+  { id: 'spt-1', label: 'SPT/1 (Amanita)' },
+  { id: 'spt-1-1', label: 'SPT/1.1 (Boletus)' },
+  { id: 'pamp', label: 'PAMP (-00)' },
 ];
-const here = Astro.url.pathname;
+const path = Astro.url.pathname;
+const m = path.match(/^\/(guides|specs)\/(spt-1|spt-1-1|pamp)(\/.*)?$/);
+const root = m ? `/${m[1]}` : '/specs';
+const rest = (m && m[3]) || '/';
+const here = m ? m[2] : '';
 ---
-<div style="margin: 1rem 0; padding: .8rem 1rem; border: 1px solid var(--sl-color-hairline); border-radius: .5rem; display: flex; gap: 1rem; align-items: center;">
+<div style="margin: 1rem 0; padding: .8rem 1rem; border: 1px solid var(--sl-color-hairline); border-radius: .5rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;">
   <strong style="white-space: nowrap;">Protocol version</strong>
   <select
     onchange="location.href = this.value"
     style="padding: .35rem .6rem; border-radius: .4rem; background: var(--sl-color-bg); color: var(--sl-color-text); border: 1px solid var(--sl-color-hairline);"
   >
-    {versions.map((v) => (
-      <option value={v.href} selected={here.startsWith(v.href)}>{v.label}</option>
-    ))}
+    {
+      versions.map((v) => (
+        <option value={`${root}/${v.id}${rest}`} selected={here === v.id}>
+          {v.label}
+        </option>
+      ))
+    }
   </select>
-  <span style="color: var(--sl-color-gray-3); font-size: .85em;">Each version is the normative text, synced from the protocol repository.</span>
+  <span style="color: var(--sl-color-gray-3); font-size: .85em;">
+    Each version is its own protocol: its own guides, and its own normative text.
+  </span>
 </div>

@@ -42,6 +42,11 @@ const draftLabel = (slug) =>
 
 export default defineConfig({
   site: 'https://docs.stillpost.dev',
+  // The old implementation URLs keep working.
+  redirects: {
+    '/implement/relay': '/guides/pamp/relay',
+    '/implement/client': '/guides/pamp/client',
+  },
   integrations: [
     starlight({
       title: 'Stillpost Docs',
@@ -80,10 +85,22 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Implementing',
+          label: 'Guides',
           items: [
-            { label: 'A relay', slug: 'implement/relay' },
-            { label: 'A client', slug: 'implement/client' },
+            {
+              label: 'PAMP',
+              items: [
+                { label: 'Implementing a relay', slug: 'guides/pamp/relay' },
+                { label: 'Implementing a client', slug: 'guides/pamp/client' },
+              ],
+            },
+            {
+              label: 'SPT/1',
+              items: [
+                { label: 'Relay', slug: 'guides/spt-1/relay' },
+                { label: 'Client', slug: 'guides/spt-1/client' },
+              ],
+            },
           ],
         },
         {

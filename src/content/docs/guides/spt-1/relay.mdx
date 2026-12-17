@@ -1,0 +1,175 @@
+---
+title: SPT/1 relay guide
+description: A Stillpost relay for SPT/1, step by step, citing the specification.
+---
+
+This is the SPT/1 relay (the "server" of `SPECIFICATION.md`), built in order. Each step
+cites the section of the [SPT/1 specification](/specs/spt-1/) it follows.
+
+## Step 0: what a relay is
+
+It stores public identity material, maintains directory and prekey records, processes
+control-plane requests, verifies outer signatures, routes peer envelopes to its own users,
+and queues offline deliveries (§2.1). It can never decrypt peer content (§2.3).
+
+## Step 1: your identity
+
+You have three keys (§7.1): an offline ML-DSA-87 **root** signing key, an ML-DSA-87
+**service** signing key, and an ML-KEM-1024 **service encryption** key. The root authorises
+the service keys in your signed descriptor. Your **server ID** is
+`SHA-384(DER SubjectPublicKeyInfo(root))`, stable across rotations and independent of DNS
+(§7.2).
+
+## Step 2: the descriptor
+
+Publish a root-signed descriptor (§7.3) with: the protocol identifier and supported
+versions, the server ID, the root public key and fingerprint, the current service signing
+and encryption certs and key IDs, endpoint URLs and transports, issued-at and expiry, a
+sequence number, supported extension IDs, federation policy, and profile policy (§31.5).
+Serve it at `GET /v1/descriptor` and the bootstrap `GET /descriptor` (version 1).
+
+```text
+GET /v1/descriptor -> signed descriptor (the client pins your root fingerprint)
+```
+
+Clients pin your root on first use and MUST refuse a changed root even when the hostname,
+IP or TLS certificate is unchanged (§7.4). A rotated descriptor needs a higher sequence,
+and clients reject a rollback (§7.5).
+
+## Step 3: the control plane
+
+Every request and response is a signed and encrypted SPT envelope (§11.1): the client
+encrypts to your service encryption key and signs with its device key; you verify and
+decrypt, act, and return a server-signed, device-encrypted response (§11.2). Semantic
+errors travel inside that response, never as plaintext JSON (§11.3, §23). Mutating
+operations need an idempotency key, and a repeated request ID with different content is
+rejected (§11.4).
+
+```text
+client -> relay: COSE_Sign1( CMS_AuthEnvelopedData( request ) )   class CONTROL_REQUEST
+relay -> client: COSE_Sign1( CMS_AuthEnvelopedData( response ) )  class CONTROL_RESPONSE
+```
+
+## Step 4: registration and handles
+
+Registration (§8.3) is a signed and encrypted envelope carrying the account ID, the
+account-root public key, device certificates, the initial root-signed device manifest,
+and the username request. You verify the device signature, the manifest's root signature
+and its binding, the certificate profiles (§8.4), then atomically allocate the handle.
+
+```text
+handle: 3-32 chars of [a-z0-9._-], alphanumeric ends, lowercase (§4.5)
+alias:  192 random bits as 39 lowercase Base32 chars, when none is requested
+```
+
+A taken handle is `USERNAME_UNAVAILABLE`, both in the probe (§8.2, operation 7) and at
+registration. Never derive a handle from personal data (§4.5).
+
+## Step 5: manifests, epochs and devices
+
+A manifest (§5.7) lists protocol version, account and device IDs, cert fingerprints,
+creation time, epoch, status (`active`, `revoked`, `expired`), validity, and an optional
+label. Only the root signs manifest changes; you never create or modify one (§5.7).
+Reject a stale epoch once a newer valid one is seen. The recommended validity is 7 days.
+
+## Step 6: the envelope
+
+Every application message is an SPT envelope (§9):
+
+1. The payload is deterministic CBOR.
+2. It is CMS `AuthEnvelopedData` (§10.1) with ML-KEM `KEMRecipientInfo` (§10.2), HKDF-SHA-256, AES-256-WRAP for the CEK, and AES-256-GCM (12-octet nonce, 16-octet tag).
+3. The outer map is deterministic CBOR with fixed integer labels (§9.4):
+
+| Label | Field | Notes |
+|---:|---|---|
+| 0 | version | `1` |
+| 1 | class | §9.5 |
+| 2 | message_id | 16 random bytes |
+| 3 | request_id | 16 random bytes, request/response |
+| 4,5 | sender account, device | device-authored |
+| 6 | sender server | server-authored |
+| 7,8,9 | recipient account, device, server | as the class needs |
+| 10 | sequence | ordered operations |
+| 11,12 | created_at, expires_at | seconds; expiry after creation |
+| 13 | cms_der | the CMS object |
+
+4. The whole outer map is `COSE_Sign1`-signed by the initiating device or server (§9.3), with the registered ML-DSA-87 algorithm, `kid` = SHA-384 of the signing key SPKI, content type `application/stillpost-spt1+cbor`, and the external AAD exactly `Stillpost SPT/1 Envelope` (§4.7).
+
+The classes are fixed (§9.5): 1 `CONTROL_REQUEST`, 2 `CONTROL_RESPONSE`, 3 `PEER_MESSAGE`,
+4 `DELIVERY_ACKNOWLEDGEMENT`, 5 `ATTACHMENT_CONTROL`, 6 `CALL_SIGNAL`, 7 `FEDERATION_CONTROL`, 8 `PRESENCE_CONTROL`.
+
+## Step 7: verify in this order
+
+A receiver follows §9.7 exactly: transport limits, strict parse, version and headers, sender
+key resolution through descriptor, manifest and certificates, signature, status and epoch,
+recipient, message ID, sequence, timestamps and expiry, replay, and only then CMS decrypt.
+**A relay verifying a peer message stops before CMS decryption** (§9.7) and forwards the
+original signed bytes.
+
+## Step 8: peer routing and the queue
+
+A sender must hold an account on the relay hosting the recipient (§19.2). Deliver if the
+recipient device is online, else queue the original opaque envelope (§15.1). Retain at most
+604800 seconds (7 days), or less if the message expires sooner (§15.2), and delete on a
+valid delivery acknowledgement (§15.4) or expiry.
+
+```text
+queue bounds: 10000 letters or 256 MiB per device (§15.6)
+call signals: queued no longer than 90 seconds (§15.6)
+replay window: 604800 + 120 seconds (§22)
+```
+
+A delivery acknowledgement is a signed and encrypted message bound to the message ID,
+recipient, and queue delivery identifier (§15.4). Deduplicate by authenticated message ID
+(§22.3).
+
+## Step 9: prekeys
+
+Each device uploads signed one-time ML-KEM-1024 prekey records (§13.1): account and device
+ids, prekey id, public key SPKI, signing key id, times, signature. Reserve atomically, one
+message per prekey (§13.1), and never issue private material. A sender with no usable
+prekey fails closed with `PREKEYS_EXHAUSTED` (§12.5, §13.3): no static-key fallback.
+
+## Step 10: attachments
+
+Chunks are uploaded through `TRANSFER_PUT` (code 12) and fetched with `TRANSFER_GET`
+(code 13) (§14.7). A transfer is created by its first chunk, owned by the uploading
+account, with the stated count and the queue lifetime. Refuse chunks larger than the chunk
+size plus 16 octets, enforce a per-account quota (`TRANSFER_QUOTA`), serve only complete,
+unexpired transfers, and expire unclaimed chunks after seven days (§14.6).
+
+## Step 11: the delivery stream
+
+`GET /v1/stream` is an optional WebSocket of complete binary SPT envelopes (§15.5). A
+client sends `SUBSCRIBE` (code 11) once; you answer with the backlog and then push new
+entries as `CONTROL_RESPONSE` envelopes with the same request ID. Pushed entries stay
+queued until acknowledged.
+
+## Step 12: calls
+
+If you offer media relays, `ICE_SERVERS` (code 14) returns STUN/TURN URLs with short-lived
+credentials that do not name the account (§16.7). You carry DTLS-SRTP packets, never the
+call secret.
+
+## Step 13: profiles (optional)
+
+`PROFILE_PUBLISH` (code 9) stores a root-signed COSE profile record (§31.2) after the checks of §31.6,
+and `PROFILE_AVATAR` (code 10) serves avatar bytes by digest. Enforce the text rules of
+§31.4 (NFC, no controls or bidi overrides) and your advertised policy (§31.5).
+
+## Step 14: limits and logging
+
+Enforce the reference limits of §24 (lookup 20/min per target, 240/min per unauthenticated
+IP, 1200 sends and 180 control operations per device per minute, 16 MiB control body).
+Never log decrypted peer content, keys, recovery secrets or raw attachments (§21.3).
+
+## Step 15: conformance
+
+A server MUST (§25.2): publish a root-signed descriptor; accept only signed and encrypted
+control traffic; store only public material; verify peer outer signatures without decrypting;
+route and queue the original bytes; reserve prekeys atomically; enforce seven-day expiry;
+authenticate acks; enforce manifest epoch, expiry and replay; reject peer envelopes for
+another relay with `SERVER_MISMATCH`; and avoid plaintext logging.
+
+Run the acceptance tests of §26.1 against your relay, including the multi-relay cases and
+byte-for-byte queue preservation.
