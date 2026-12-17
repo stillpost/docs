@@ -1,23 +1,82 @@
 ---
 title: The libraries
-description: The crates in the protocol workspace, and what each is for.
+description: The crates in the protocol workspace, what each is for, and an example of each.
 ---
 
-All the libraries live in the [protocol repository](https://github.com/stillpost/protocol), a Rust workspace:
+All the libraries live in the [protocol repository](https://github.com/stillpost/protocol), a
+Rust workspace.
 
-| Crate | What it is |
-|---|---|
-| `pamp` | The protocol itself: deterministic CBOR types, crypto (hybrid KEM and signatures, key schedule, ratchet), envelopes, locator, rooms, calls, sync, content types, bearers' framing. No networking, no storage. |
-| `stillpost-client` | A client: sessions, locator lookup and publishing, pairing, devices, rooms, media and attachment helpers, envelope files, BLE and LoRa bearers (the OS adapters behind features), onion hops, and the HTTPS transport. |
-| `stillpost-relay` | A home: mailboxes, capabilities, signed acks, the locator log, canaries and disclosures, push wake-ups, onion forwarding. It is a service, not a published crate. |
-| `stillcode` | The visual code: encoding bytes into the round identity symbol and rendering it as half-blocks in a terminal. |
-| `pamp-proofs` | The formal models (Tamarin, ProVerif) and their results. |
+## `pamp`: the protocol itself
 
-Outside the workspace: the terminal client `stillpost-tui` (in the client-tui repository) and the Go relay for SPT/1 and
-TURN (in the relay repository).
+Types, crypto and wire formats, with no networking or storage. Use it to implement anything
+that speaks PAMP, or to check another implementation's bytes.
+
+```rust
+use stillpost_client::protocol as pamp;
+
+// The key schedule of a session (core draft, "Key schedule").
+let keys = pamp::key_schedule(&account_a, &account_b, &ss_intro, &[0u8; 32]);
+
+// The per-message keys of the ratchet (core draft, "Per-message derivation").
+let (k_msg, k_mac) = pamp::message_keys(&keys.k_chain);
+
+// A mailbox token a home can route but not link (relay draft).
+let token = pamp::mailbox_token(&k_mbox, &pamp::RecipientId::Account(account_a), &home_id, 0);
+
+// Every content type, with its schema as a typed struct.
+let poll = pamp::Poll { question: "Lunch?".into(), options: vec!["here".into(), "out".into()], anonymous: false, closes_at: 0 };
+let payload = pamp::cbor::encode(&poll.to_value())?;
+```
+
+## `stillpost-client`: a full client
+
+Sessions, locator lookup and publishing, pairing, devices, rooms, media, bearers and the
+HTTPS transport. The terminal client is a thin shell over it.
+
+```rust
+use stillpost_client::{Client, Config, HttpTransport, RootAuthority};
+
+let (authority, phrase) = RootAuthority::generate()?;
+let mut client = Client::join(Config::new("/tmp/store", "laptop").with_home("https://relay.example"), &authority)?;
+let transport = HttpTransport::new("https://relay.example");
+let (found, ack) = client.first_contact(&code, "hello", &transport)?;
+let cap = client.peer_deposit_capability(&found.record.account_id)?;
+client.send_text(&found.record.account_id, "again", &transport, &cap)?;
+```
+
+## `stillpost-relay`: a home
+
+The relay service: mailboxes, capabilities, signed acks, the locator log, canaries and
+disclosures. It is not published to crates.io, so use it as a path or git dependency.
+
+```rust
+use stillpost_relay::Relay;
+
+let relay = Relay::new()
+    .with_home_key(&seed)?         // 153 bytes, persistent
+    .with_store("/data/pamp.db")?;  // SQLite
+axum::serve(listener, relay.router()).await?;
+```
+
+## `stillcode`: the visual code
+
+Encodes bytes as the round identity symbol and renders it for a terminal.
+
+```rust
+use stillcode::{KIND_FINGERPRINT, Version, encode_for, render::rasterize};
+
+let rows = encode_for(Version::V2, KIND_FINGERPRINT, &code_bytes)?;
+let art = rasterize(Version::V2, &rows, 18).half_blocks();
+println!("{art}");
+```
+
+## `pamp-proofs`: the formal models
+
+The Tamarin and ProVerif models and their results. Run them with the binaries they name in
+their README; a theory that is verified is cited as such in the properties document.
 
 ## Choosing
 
-- Building an app: `stillpost-client`, plus `stillcode` for showing codes.
+- Building an app: `stillpost-client`, plus `stillcode` for codes.
 - Building a relay: `stillpost-relay` as the reference, or the drafts alone.
-- Working on the protocol itself: `pamp`, with its test vectors and the proofs in `pamp-proofs`.
+- Working on the protocol: `pamp`, with the vectors and proofs.

@@ -1,29 +1,170 @@
 ---
-title: The PAMP drafts
-description: The PAMP document set, its versions and its status.
+title: PAMP in detail
+description: How PAMP works, part by part, citing the draft that fixes each piece.
 ---
 
-PAMP is specified as a family of drafts under `pamp-spec/drafts/` in the protocol repository, each
-`draft-malakar-pamp-<name>-<version>.md`:
+This page walks PAMP end to end and cites the draft (and section) that fixes each piece.
+The full normative text of every draft is under [Specifications](/specs/pamp/).
 
-- **core**: identity and keys, the key schedule, the ratchet and healing, pairing.
-- **relay**: what a home must do (mailboxes, capabilities, signed acknowledgements, the locator log, canaries).
-- **locator**: contact codes, the locator record, key transparency.
-- **architecture**: how the pieces fit, and what each exposes.
-- **devices**: multiple devices, leases, revocation, the sync blob.
-- **rooms**, **groups**: group messaging and its epoch tree.
-- **calls**: call signalling and media protection.
-- **content**: the message content types.
-- **https**, **ble**, **lora**, **envelopefile**: the bearers.
-- **shaping**: size and time classes.
-- **onion**, **direct**: routing.
-- **performance**, **properties**, **stillcode**, **threshold**.
+## The shape
 
-## Versions and status
+PAMP is a set of independent documents (architecture draft, §Introduction): the
+*architecture* that ties them together; *core* for identity, key agreement, the ratchet
+and pairing; *relay* for what a home does; *locator* for finding and proving an account;
+*devices*, *rooms*, *groups*, *calls*, *content*, the bearers (*https*, *ble*, *lora*,
+*envelopefile*), *shaping*, *onion*, *direct*, and the assurance documents (*properties*,
+*performance*, *threshold*, *stillcode*).
 
-The implementation status of every document, and every point the drafts leave open
-(pinned by the reference implementations as `-01` items), is kept in `pamp-spec/STATUS.md`. That file
-is the honest picture: a property marked *target* has a statement but no artifact yet.
+## Identity and keys
 
-The reference implementations pin exact pre-release versions, such as
-`1.0.<build>-draft00`, so a change is never picked up silently.
+An account is a **root key** (from the 24-word phrase) plus the public identity derived
+from it (core draft, §Identity). A **device** has a hybrid signing key (Ed448 + ML-DSA-87)
+and a hybrid KEM key (X448 + ML-KEM-1024). The **account id** is 48 bytes:
+
+```
+account-id = SHA-512("pamp/account-id/1" || CBOR(root public key))[0..48]
+```
+
+The **roster** lists the account's devices; it is signed by the root, or by a current device
+under the signer rules (devices draft, §Joining; locator draft, §Signing). A device-signed
+roster update carries the chain back to the last root-signed one (locator field 15, a `-01`
+pin of the reference implementation).
+
+## Pairing
+
+The pairing code carries `commitment || psk || host` (core draft, §Pairing code sizes).
+Both sides derive:
+
+```
+K_pair   = HKDF-Extract(SHA-512("pamp/pair/salt/1"), psk)
+mbox_pair / cap_pair / K_bundle = HKDF-Expand(K_pair, "pamp/pair/mailbox/1" | ... | "pamp/pair/bundle/1", 32)
+```
+
+The existing device deposits its key bundle sealed under `K_bundle`; the new device verifies
+it against the commitment, sends a hello, and gets a grant. Then both run the key schedule
+with the PSK (core draft, §Pairing flow, step 7) - the `ss_psk` below - so the session has a
+post-quantum secret from its first message.
+
+## Key agreement and the key schedule
+
+The account publishes one **intro key** in its locator: an ML-KEM-1024 and an X448 public
+key combined as a hybrid KEM (core draft, §Intro key, §Hybrid KEM). A stranger encapsulates
+to it; the ciphertext rides the first message. The schedule (core draft, §Key schedule) is
+HKDF with SHA-512, ids sorted so both sides agree:
+
+```
+salt0  = SHA-512("pamp/salt0/1" || account_A || account_B)
+PRK    = HKDF-Extract(salt0, ss_intro || ss_psk)
+K_root = HKDF-Expand(PRK, "pamp/root/1", 64)
+K_ck   = HKDF-Expand(K_root, "pamp/chain/1", 64)
+```
+
+Every derivation has its own domain label (core draft, §Domain separation), so no value is
+used in two roles.
+
+## The ratchet
+
+Per message (core draft, §Per-message derivation):
+
+```
+K_mk_i   = HKDF-Expand(K_ck_i, "pamp/msg/1", 32)
+K_mac_i  = HKDF-Expand(K_ck_i, "pamp/mac/1", 32)
+K_ck_i+1 = HKDF-Expand(K_ck_i, "pamp/ck/next/1", 64)
+```
+
+`K_mk` keys the AES-256-GCM of the body, `K_mac` the 32-byte MAC in the sealed map. The
+window of skipped keys is bounded (1000 keys, 7 days) and keys are zeroed after use (core
+draft, §Skipped keys). A rekey mixes a fresh hybrid secret into the chain - *healing* (core
+draft, §Healing):
+
+```
+K_ck' = HKDF-Expand(HKDF-Extract(SHA-512("pamp/rekey/salt/1"), K_ck || r), "pamp/rekey/1", 64)
+```
+
+Rekeys ride messages when the cadence is reached (32 messages or 7 days on HTTPS: fields 4
+and 6 of the bearer capabilities, core draft, §Cadence), or a timer sends one.
+
+## Envelopes
+
+A message is a sealed body in an envelope (relay draft, §Envelope):
+
+```
+envelope = { 1: mailbox-token, 2: size-class, 3: time-class, 4: sealed body }
+content  = { 1: content-type, 2: payload, 3: ttl, 4: thread-id, 5: parent-id, ? 6: parent-author }
+```
+
+The home sees the first three fields and ciphertext. The content type is *inside* the seal
+(content draft, §Introduction).
+
+## Homes and mailboxes
+
+A home (relay) stores envelopes per **mailbox token**, which it cannot link to an account
+without the key (relay draft, §Mailbox token):
+
+```
+token = HMAC-SHA-512(k_mbox, "pamp/mailbox/1" || recipient || home-id || uint64(epoch) || 0x01)[0..32]
+```
+
+**Capabilities** are 32-byte bearer tokens; the home stores only `SHA-512(cap)[0..32]`,
+bound to a mailbox, scope and expiry (relay draft, §capability-issue). Every deposit is
+answered with a **signed ack** `{1: seq, 2: sig, 3: time-bucket}` (relay draft, §ack);
+a client treats a bad one as a pin break and refuses loudly. A mailbox **epoch** rotation
+is announced with content type 20 (relay draft, §The first message and the reply path).
+
+## The locator and key transparency
+
+A **contact code** is a token derived from the account id and a salt (locator draft,
+§Contact token). The home's **locator log** maps a label (`pamp::kt_label`) to a signed
+record: homes, devices, intro key, root public key, token salt, roster, and a KT proof of
+inclusion (locator draft, §Locator record, §Schema). Clients verify the record's signature,
+the log head's signature, and the proof against the head they last saw, and pin the home's
+key on first use (§Resolution; two homes, §Homes, exactly two).
+
+Updates are versioned; a device-signed change of homes or intro key is **staged** and takes
+effect after a 24-hour veto window, during which any live device that did not author it
+vetoes by publishing a higher version (locator draft, §Staged updates and the veto window).
+Peers gossip heads in band to catch **split views** (locator draft, §In-band gossip,
+§Split views).
+
+## Devices
+
+Leases default to 30 days (1 to 365), and a device cannot renew its own (devices draft,
+§Renewal). Revocation has two flavours (core draft, §Revocation): **retired** (removed
+forward; rooms rekey) and **compromised** (that, plus a signed wipe request and a forced
+rekey of every contact session). The **sync blob** carries the conversation list, read
+watermarks, settings and ack log, sealed under a rotating sync key and signed by a device;
+a device accepts only a newer version, which detects a home serving an old one
+(devices draft, §Sync blob, §Rollback detection).
+
+## Rooms and groups
+
+A room is a group on an epoch tree (rooms draft; groups draft). Each epoch has per-member
+mailboxes and a commit log derived from the epoch exporter. The lowest-sequence commit that
+authenticates wins (§Split brain). New members receive a welcome sealed over a 1:1 session
+(content type 21 in the reference implementation). If the distribution service misbehaves,
+members take it over (§Candidate list, §Consistency).
+
+## Calls
+
+Call signalling is ordinary content (type 15, calls draft, §Signalling):
+`{1: action, 2: sdp, 3: ice, ? 4: media scheme, ? 5: chain counter}`. Media is protected by
+the native frame scheme or SFrame (RFC 9605); the key is derived from the session or room
+key:
+
+```
+call-base   = HKDF-Expand(K_ck, "pamp/call/1to1/1", 64)
+call-key(n) = HKDF-Expand(call-base, "pamp/call/rotate/1" || uint32(n), 32)
+```
+
+## Bearers and shaping
+
+The same envelopes travel over HTTPS (§https draft), BLE (§ble: 182-byte chunks, rotating
+hints), LoRa (§lora: fragments under a duty cycle), envelope files (§envelopefile), and
+onion hops (§onion). Shaping (shaping draft) pads every envelope to a size class (256 B to
+1 MiB) and can delay it to a time class, so length and timing do not follow content.
+
+## What is claimed
+
+The properties draft names each guarantee (CONF-1, AUTH-1, FS-1, PCS-1, PAIR-1/2, ROOM-*,
+SYNC-1, ABUSE-1, META-3, PROBE-1, IMPL-2) and keeps *artifact* and *target* apart. See
+[Properties](/understand/properties/) for the status as of the reference implementation.

@@ -1,0 +1,23 @@
+---
+// A small version picker: every published protocol version, as a
+// select that navigates to it. The drafts are versioned by filename
+// (-00 today); this lists the versions the site carries.
+const versions = [
+  { label: 'SPT/1.1 (Boletus)', href: '/specs/spt-1-1/' },
+  { label: 'SPT/1 (Amanita)', href: '/specs/spt-1/' },
+  { label: 'PAMP (draft -00)', href: '/specs/pamp/' },
+];
+const here = Astro.url.pathname;
+---
+<div style="margin: 1rem 0; padding: .8rem 1rem; border: 1px solid var(--sl-color-hairline); border-radius: .5rem; display: flex; gap: 1rem; align-items: center;">
+  <strong style="white-space: nowrap;">Protocol version</strong>
+  <select
+    onchange="location.href = this.value"
+    style="padding: .35rem .6rem; border-radius: .4rem; background: var(--sl-color-bg); color: var(--sl-color-text); border: 1px solid var(--sl-color-hairline);"
+  >
+    {versions.map((v) => (
+      <option value={v.href} selected={here.startsWith(v.href)}>{v.label}</option>
+    ))}
+  </select>
+  <span style="color: var(--sl-color-gray-3); font-size: .85em;">Each version is the normative text, synced from the protocol repository.</span>
+</div>
