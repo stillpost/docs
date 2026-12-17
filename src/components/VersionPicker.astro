@@ -62,12 +62,12 @@ const onThis = current;
 <div style="margin: 1rem 0; padding: .8rem 1rem; border: 1px solid var(--sl-color-hairline); border-radius: .5rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;">
   <strong style="white-space: nowrap;">Protocol version</strong>
   <select
-    onchange="location.href = this.value"
+    onchange="localStorage.setItem('sp-version', this.selectedOptions[0].dataset.v); location.href = this.value"
     style="padding: .35rem .6rem; border-radius: .4rem; background: var(--sl-color-bg); color: var(--sl-color-text); border: 1px solid var(--sl-color-hairline);"
   >
     {
       targets.map((v) => (
-        <option value={v.href} selected={onThis === v.id}>
+        <option value={v.href} data-v={v.id} selected={onThis === v.id}>
           {v.label}
         </option>
       ))

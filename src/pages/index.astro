@@ -1,0 +1,19 @@
+---
+// Sends you to the protocol version you last picked (the picker keeps it
+// in localStorage), or to the current one. Not a documentation page: the
+// only thing here is the redirect.
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Stillpost Docs</title>
+  </head>
+  <body>
+    <script is:inline>
+      var v = localStorage.getItem('sp-version') || 'pamp';
+      location.replace('/' + v + '/');
+    </script>
+    <p><a href="/pamp/">Stillpost Docs</a></p>
+  </body>
+</html>

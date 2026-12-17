@@ -8,10 +8,15 @@ import Default from '@astrojs/starlight/components/Sidebar.astro';
 const route = Astro.locals.starlightRoute;
 const m = Astro.url.pathname.match(/^\/(?:(?:guides|specs)\/)?(spt-1|spt-1-1|pamp)(?:\/|$)/);
 const active = m ? m[1] : 'pamp';
-const LABEL = { pamp: 'PAMP', 'spt-1': 'SPT/1', 'spt-1-1': 'SPT/1.1' };
 // The groups are labelled per version in astro.config.mjs ("PAMP (draft
-// -00)", "SPT/1.1 (Boletus)", ...): keep the one that starts with ours.
-const keep = route.sidebar.filter((g) => (g.label || '').startsWith(LABEL[active]));
+// -00)", "SPT/1.1 (Boletus)", "SPT/1 (Amanita)"): keep exactly ours.
+// A prefix match would confuse SPT/1 with SPT/1.1.
+const MATCH = {
+  pamp: /^PAMP\b/,
+  'spt-1': /^SPT\/1 \(/,
+  'spt-1-1': /^SPT\/1\.1 \(/,
+};
+const keep = route.sidebar.filter((g) => MATCH[active].test(g.label || ''));
 if (keep.length) route.sidebar = keep;
 ---
 <Default />

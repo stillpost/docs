@@ -103,7 +103,6 @@ export default defineConfig({
   // No shared pages: the root sends you to the current version, and the
   // old shared URLs too.
   redirects: {
-    '/': '/pamp/',
     '/using': '/pamp/using',
     '/libraries': '/pamp/libraries',
     '/faq': '/pamp/faq',
