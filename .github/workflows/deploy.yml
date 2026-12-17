@@ -22,7 +22,8 @@ jobs:
       - run: npm ci
       # The project has the Astro preset, so the build happens here and
       # only the output goes to Vercel.
-      - run: npx vercel build --prod --yes --token "$VERCEL_TOKEN"
+      - if: env.VERCEL_TOKEN != ''
+        run: npx vercel build --prod --yes --token "$VERCEL_TOKEN"
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
