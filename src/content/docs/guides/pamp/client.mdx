@@ -606,3 +606,119 @@ token derivation with a zero home id is the addressing (relay draft, §Mailbox t
 - The test vectors in the protocol repository (`testvectors/`): key schedule, envelope, pairing.
 - Two of your own clients against a relay, then against each other with no relay.
 - Fuzz every decoder: CBOR maps, sealed bodies, locator records.
+
+## Step 14: a CLI client
+
+A complete command-line client is the steps above plus an argument parser and a loop. The
+`Session` here is what the earlier steps define: keys (Step 2), store (the locator record,
+contacts), and transport. A TUI is the same program with a screen loop instead of `argv`
+(that is what the terminal client is).
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+fn main() -> Result<(), String> {
+    let mut it = std::env::args().skip(1);
+    let cmd = it.next().unwrap_or_else(|| "help".into());
+    let mut s = Session::open()?;
+    match cmd.as_str() {
+        "code" => println!("{}", s.code_hex()),
+        "add" => s.add(&it.next().ok_or("add CODE")?)?,
+        "send" => {
+            let to = it.next().ok_or("send PEER TEXT")?;
+            s.send(&to, &it.collect::<Vec<_>>().join(" "))?;
+        }
+        "recv" => {
+            for line in s.receive()? {
+                println!("{line}");
+            }
+        }
+        _ => eprintln!("usage: stillpost code|add CODE|send PEER TEXT|recv"),
+    }
+    Ok(())
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+func main() {
+	cmd := "help"
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	s, err := OpenSession() // the steps: keys, store, transport
+	if err != nil {
+		log.Fatal(err)
+	}
+	switch cmd {
+	case "code":
+		fmt.Println(s.CodeHex())
+	case "add":
+		if err := s.Add(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+	case "send":
+		if err := s.Send(os.Args[2], strings.Join(os.Args[3:], " ")); err != nil {
+			log.Fatal(err)
+		}
+	case "recv":
+		for _, line := range s.Receive() {
+			fmt.Println(line)
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "usage: stillpost code|add CODE|send PEER TEXT|recv")
+	}
+}
+```
+</TabItem>
+<TabItem label="C">
+```c
+int main(int argc, char **argv) {
+    const char *cmd = argc > 1 ? argv[1] : "help";
+    struct session s;
+    if (session_open(&s) != 0) return 1;
+    if (!strcmp(cmd, "code")) {
+        puts(session_code_hex(&s));
+    } else if (!strcmp(cmd, "add") && argc > 2) {
+        session_add(&s, argv[2]);
+    } else if (!strcmp(cmd, "send") && argc > 3) {
+        session_send(&s, argv[2], join(argc - 3, argv + 3));
+    } else if (!strcmp(cmd, "recv")) {
+        session_receive(&s);
+    } else {
+        fprintf(stderr, "usage: stillpost code|add CODE|send PEER TEXT|recv\n");
+    }
+    session_close(&s);
+    return 0;
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+import sys
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "help"
+    s = Session.open()  # the steps: keys, store, transport
+    if cmd == "code":
+        print(s.code_hex())
+    elif cmd == "add":
+        s.add(sys.argv[2])
+    elif cmd == "send":
+        s.send(sys.argv[2], " ".join(sys.argv[3:]))
+    elif cmd == "recv":
+        for line in s.receive():
+            print(line)
+    else:
+        print("usage: stillpost code|add CODE|send PEER TEXT|recv", file=sys.stderr)
+        return 2
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+</TabItem>
+</Tabs>
+
+**Check:** `stillpost code` prints your contact code, `add` and `send` reach a peer, and
+`recv` prints what came back - the same four commands in every language.
