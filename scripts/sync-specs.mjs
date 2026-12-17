@@ -6,7 +6,7 @@
 // --- abstract/middle/back markers are dropped, the BCP 14 boilerplate is
 // expanded, and {{RFC 1234}} / {{I-D.name}} / {{name}} become links, exactly
 // as the landing site's build does. Each page says it is generated.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const RAW = "https://raw.githubusercontent.com/stillpost/protocol/main";
 const OUT = "src/content/docs/specs";
@@ -88,12 +88,18 @@ const main = async () => {
       .trim()
       .replace(/^"|"$/g, "");
     const s = slug(item.name);
+    // A hand-written intro (intros/pamp/<slug>.md) goes above the
+    // normative text, so every page says what it is for before the spec.
+    const introPath = `intros/pamp/${s}.md`;
+    const intro = existsSync(introPath)
+      ? `${readFileSync(introPath, "utf8").trim()}\n\n---\n\n`
+      : "";
     page(
       `${OUT}/pamp/${s}`,
       item.name,
       `${title} (-00)`,
       `PAMP ${s} draft, revision 00, synced from the protocol repository.`,
-      expand(body(raw)),
+      intro + expand(body(raw)),
     );
   }
 };
