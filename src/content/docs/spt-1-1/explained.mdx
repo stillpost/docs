@@ -1,0 +1,77 @@
+---
+title: SPT/1.1 explained
+description: The continuation of SPT/1, part by part, citing the specification.
+---
+
+SPT/1.1 is strictly additive over [SPT/1](/specs/spt-1/): every 1.0 wire element stays
+exactly as frozen, and a 1.0 client interoperates with a 1.1 relay. This page covers what it
+adds, citing [SPT/1.1](/specs/spt-1-1/). Each section of 1.1 carries its own status (Draft,
+Frozen, Reserved) and nothing is implemented before it is Frozen with vectors (§1.3).
+
+## The capability framework (§2)
+
+Descriptor label 12, reserved in 1.0, now carries capability codes: 1 `ACCOUNT_SYNC`,
+2 `DEVICE_REVOCATION`, 3 `PRIMARY_RELAY`. A relay advertises a code only when the service is
+fully deployed; clients ignore codes they do not implement and never use a service a relay
+does not advertise. The UI shows what a relay advertises and what the client uses, in
+registry terms, never invented names (§2.4).
+
+## The upgrade contract (§3)
+
+Each client keeps a `state_version` and migrates silently on open, always writing storage the
+previous release can read (§3.1). Between clients or protocol versions, migration goes
+**only** through the SPT-012 container (§3.2) - no converters over raw vaults - and a newer
+vault or container format is refused loudly (§3.3).
+
+## The recovery phrase and the container (§4)
+
+The phrase is 24 words from the BIP-39 English list: 256 bits of entropy plus an 8-bit
+checksum, mapping one-to-one onto the account-root seed, with no stretching step (§4.1).
+
+The container is the single migration artifact:
+
+```text
+"SPBC" || canonical-CBOR header || AES-256-GCM ciphertext
+header: {fmt, profile, kdf, salt, nonce, aead, created, ?gen}
+aad:    "SPBC" || header
+```
+
+Profile 1 derives the key from the root seed (no Argon2: the seed is already 256 bits);
+profile 2 (exported files) uses Argon2id (64 MiB, t=3, p=1) over a human passphrase (§4.4).
+The payload is a CBOR map of text keys: `state_version`, `account`, `contacts`, `settings`,
+`conversations_meta`, `groups`, optional `sync_state` (§4.5). It holds no root seed and no
+per-device secrets. A restore makes a **new device of the existing account** (§4.6), and the
+file is capped at 512 KiB (§4.7).
+
+## Account sync and recovery (§8)
+
+A relay may store one sync slot per account: a chain of at most 16 generations of a single
+opaque blob (`SYNC_PUT` 23, `SYNC_GET` 24), 512 KiB each, addressed by the authenticated
+account. Divergent writes at the same generation get `SYNC_CONFLICT` (29). The slot holds
+the seed-profile container, so the phrase alone unlocks it. Fresh-install recovery (§8.7)
+is: phrase + relay address → register at epoch 1 (or the tombstone's minimum) → fetch and
+open the slot → restore.
+
+## Revocation and refresh (§5, §6)
+
+`MANIFEST_UPDATE` (operation 22) publishes a complete root-signed manifest set at one new
+epoch. A relay checks signatures, one account and epoch, monotonic epoch, coverage of every
+active device, and legal transitions; then it drops queued letters for revoked devices and
+reports how many (§5.2). A per-root tombstone survives account deletion, so a revoked device
+cannot be resurrected by re-registering an old manifest (§5.3).
+
+Refresh is the same operation with unchanged statuses and a new validity (§6). An expired
+account can always refresh; other operations may be refused with `MANIFEST_EXPIRED` (28).
+
+## Last-resort delivery (§7)
+
+When a device has no unreserved one-time prekey, the relay may offer its flagged
+last-resort prekey instead: shared until rotated, capped (30 offers per hour, 100 per key),
+never for a lapsed key, and disclosed on every letter that uses it. It trades one bounded
+window of forward secrecy for guaranteed delivery (§7.5).
+
+## Primary relay, padding, discovery (§9, §10, §13)
+
+- `relay.primary` in the profile: advisory, root-signed, and preserved by a relay with capability 3.
+- Padding: bucket ladder `B0 = 1024, B(k+1) = ceil(7·B(k)/5)`, content label 13, manifest label 19 for attachments.
+- DNS discovery (SPT-013): two-way records decoupling the address domain from the relay endpoint; the descriptor still authenticates identity.

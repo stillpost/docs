@@ -115,6 +115,9 @@ export default defineConfig({
         { icon: 'github', label: 'GitHub', href: 'https://github.com/stillpost' },
       ],
       sidebar: VERSIONS.map((v) => ({ label: v.label, items: versionItems(v) })),
+      // One sidebar config, filtered to the current version per page
+      // (Starlight has no per-version sidebar of its own).
+      components: { Sidebar: './src/components/Sidebar.astro' },
     }),
   ],
 });
