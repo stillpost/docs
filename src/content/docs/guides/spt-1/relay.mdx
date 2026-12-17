@@ -3,6 +3,8 @@ title: SPT/1 relay guide
 description: A Stillpost relay for SPT/1, step by step, citing the specification.
 ---
 
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
 This is the SPT/1 relay (the "server" of `SPECIFICATION.md`), built in order. Each step
 cites the section of the [SPT/1 specification](/specs/spt-1/) it follows.
 
@@ -65,6 +67,53 @@ alias:  192 random bits as 39 lowercase Base32 chars, when none is requested
 A taken handle is `USERNAME_UNAVAILABLE`, both in the probe (§8.2, operation 7) and at
 registration. Never derive a handle from personal data (§4.5).
 
+<Tabs>
+<TabItem label="Rust">
+```rust
+fn valid_handle(h: &str) -> bool {
+    let b = h.as_bytes();
+    (3..=32).contains(&b.len())
+        && b.first().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && b.last().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-'))
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+var handleRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$`)
+
+func validHandle(h string) bool { return handleRE.MatchString(h) }
+```
+</TabItem>
+<TabItem label="C">
+```c
+static int valid_handle(const char *h) {
+    size_t n = strlen(h);
+    if (n < 3 || n > 32) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)h[i];
+        int allowed = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                      c == '.' || c == '_' || c == '-';
+        int edge = i == 0 || i == n - 1;
+        if (!allowed || (edge && !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))) return 0;
+    }
+    return 1;
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+import re
+
+HANDLE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$")
+
+def valid_handle(h: str) -> bool:
+    return bool(HANDLE.match(h))
+```
+</TabItem>
+</Tabs>
+
 ## Step 5: manifests, epochs and devices
 
 A manifest (§5.7) lists protocol version, account and device IDs, cert fingerprints,
@@ -121,7 +170,73 @@ replay window: 604800 + 120 seconds (§22)
 
 A delivery acknowledgement is a signed and encrypted message bound to the message ID,
 recipient, and queue delivery identifier (§15.4). Deduplicate by authenticated message ID
-(§22.3).
+(§22.3). The replay and expiry arithmetic is exact:
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+const RETENTION: u64 = 604_800;
+const SKEW: u64 = 120;
+
+// §22: created within retention plus skew of arrival; and not from the future.
+fn acceptable(created_at: u64, now: u64) -> bool {
+    created_at <= now + SKEW && now.saturating_sub(created_at) <= RETENTION + SKEW
+}
+
+// §15.2: the message's own expiry, or seven days after it was accepted.
+fn expired(expires_at: u64, accepted_at: u64, now: u64) -> bool {
+    now > expires_at.min(accepted_at + RETENTION)
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+const (
+	retention = 604800
+	skew      = 120
+)
+
+func acceptable(createdAt, now uint64) bool {
+	return createdAt <= now+skew && now-createdAt <= retention+skew
+}
+
+func expired(expiresAt, acceptedAt, now uint64) bool {
+	end := expiresAt
+	if acceptedAt+retention < end {
+		end = acceptedAt + retention
+	}
+	return now > end
+}
+```
+</TabItem>
+<TabItem label="C">
+```c
+#define RETENTION 604800u
+#define SKEW 120u
+
+static int acceptable(uint64_t created, uint64_t now) {
+    return created <= now + SKEW && now <= created + RETENTION + SKEW;
+}
+
+static int expired(uint64_t expires, uint64_t accepted, uint64_t now) {
+    uint64_t end = accepted + RETENTION;
+    if (expires < end) end = expires;
+    return now > end;
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+RETENTION, SKEW = 604_800, 120
+
+def acceptable(created_at: int, now: int) -> bool:
+    return created_at <= now + SKEW and now - created_at <= RETENTION + SKEW
+
+def expired(expires_at: int, accepted_at: int, now: int) -> bool:
+    return now > min(expires_at, accepted_at + RETENTION)
+```
+</TabItem>
+</Tabs>
 
 ## Step 9: prekeys
 
