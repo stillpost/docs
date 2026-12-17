@@ -1,0 +1,101 @@
+---
+title: SPT/1.1 client guide
+description: "What a client adds for SPT/1.1: backup, sync, revocation, refresh, last resort, padding."
+---
+
+Read the [SPT/1 client guide](/guides/spt-1/client/) first: 1.1 is additive, and every 1.0
+rule stands. This guide adds what [SPT/1.1](/specs/spt-1-1/) freezes.
+
+## Step 1: the recovery phrase (§4.1)
+
+24 words from the BIP-39 English list, 11 bits each: 264 bits = 256 entropy + 8 checksum
+(SHA-256 over the entropy, folded into the last word).
+
+```text
+parse:  case-insensitive, whitespace-separated, exactly 24 words, checksum first
+map:    the entropy IS the root seed - no PBKDF2 stretching step
+show:   once, with a confirm-by-reentry step; never store it
+```
+
+A shorter phrase restores a weaker identity and is not permitted.
+
+## Step 2: the SPT-012 container (§4)
+
+This is the single migration artifact (§3.2): file export, device-to-device restore, and cross-version migration (into PAMP too).
+
+```text
+bytes:  "SPBC" || canonical-CBOR header || AES-256-GCM ciphertext   (contiguous)
+header: {0: fmt=1, 1: profile, 2: kdf map, 3: salt(16), 4: nonce(12), 5: aead=1, 6: created, ?7: gen}
+aad:    "SPBC" || encoded header
+```
+
+Profiles (§4.4):
+
+```text
+1 (seed):        CEK = HKDF-SHA-256(root seed, salt, "Stillpost SPT/1.1 container seed-profile", 32)
+2 (passphrase):  CEK = HKDF-SHA-256(Argon2id(pass, salt, m=65536, t=3, p=1), salt,
+                                   "Stillpost SPT/1.1 container passphrase-profile", 32)
+```
+
+The payload (§4.5) is a canonical CBOR map with text keys: `state_version`, `account`,
+`contacts`, `settings`, `conversations_meta`, `groups`, optional `sync_state`; byte values as
+lowercase hex. Required keys are checked, unknown ones ignored. The cap is 512 KiB (§4.7):
+refuse, never trim (§4.7). The root seed is **not** in it (the phrase carries it: §4.5).
+
+## Step 3: restore semantics (§4.6)
+
+A restore becomes a **new device of the existing account**: fresh device keys, prekeys and
+last-resort key; no per-device secret crosses. With the phrase you hold root authority, so you can sign your manifest and re-register. Never silently merge into a non-empty vault: ask (replace / merge / cancel).
+
+## Step 4: account sync and fresh-install recovery (§8)
+
+```text
+read-modify-write: SYNC_GET, merge, SYNC_PUT at the next free generation
+refresh: after material changes and on sign-out, debounced to 60 s
+seed-derived profile ONLY in the slot (a phrase-only recovery must open it)
+```
+
+Fresh install with only the phrase and the relay address (§8.7):
+
+1. derive the seed, make a device keypair, `REGISTER` at epoch 1;
+2. a tombstone answer is `AUTHORIZATION_FAILED` with the minimum epoch: retry there;
+3. re-joining keeps the existing username;
+4. `SYNC_GET` the blob, open it (profile 1), validate, restore;
+5. if the slot is empty or will not open, the account still recovers (identity and username), but contacts and settings do not: offer manual container import.
+
+## Step 5: device revocation (§5.5, §6.3)
+
+- Publish a complete manifest set (`MANIFEST_UPDATE`) with the same epoch, after showing the queue-drop disclosure your relay reports.
+- Ship a device-management view: devices, statuses, last seen, a revoke action.
+- Select only `active` devices when sending, and refresh a bundle on a stale epoch.
+- Reject envelopes signed by a revoked device for current actions, but keep showing old ones.
+- Refresh your manifest when less than half its interval remains, and no later than 24 h before expiry.
+
+## Step 6: last-resort notices (§7.3)
+
+If a letter was opened with your device's last-resort prekey (or carries peer label 12), show a reduced-forward-secrecy notice; a sender that omits the label cannot suppress it. Rotate the key every 24 h or 100 offers, and replenish your pool when it is used.
+
+## Step 7: primary relay (§9.2)
+
+A verified contact's profile may carry `relay.primary` (`{server id}@{host}`): prefer it when you also hold an account there; otherwise every address stays equally usable, and it never blocks a letter.
+
+## Step 8: metadata padding (§10)
+
+```text
+B0 = 1024;  B(k+1) = ceil(7 * B(k) / 5)      pad to the smallest bucket >= length
+stop at 2^24 (16 MiB)
+```
+
+Add content label 13 (zero octets) so the **re-encoded** content lands on a bucket (§10.2), and manifest label 19 `padded_size` for attachments (§10.3). All content types are padded alike, so the type is not guessable from size.
+
+## Step 9: the upgrade contract (§3)
+
+Keep a `state_version` in the vault, migrate silently on open, and never write storage the previous release cannot read (§3.1). Between clients and versions, migrate only through the SPT-012 container (§3.2), and refuse a newer vault or container format loudly (§3.3).
+
+## Step 10: read watermarks and discovery
+
+The device mirror carries read watermarks (§14) so unread counts stay right across devices. DNS discovery (§13, SPT-013) resolves the address domain to the relay's endpoint; verify the descriptor's identity regardless of DNS.
+
+## Step 11: conformance
+
+Capability display follows §2.4: show what the relay advertises and what you use, in registry terms, never invented feature names. Use a 1.1 service only against a relay advertising its code (§2.3), and stop when it disappears.

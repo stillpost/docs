@@ -101,6 +101,13 @@ export default defineConfig({
                 { label: 'Client', slug: 'guides/spt-1/client' },
               ],
             },
+            {
+              label: 'SPT/1.1',
+              items: [
+                { label: 'Relay', slug: 'guides/spt-1-1/relay' },
+                { label: 'Client', slug: 'guides/spt-1-1/client' },
+              ],
+            },
           ],
         },
         {

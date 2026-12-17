@@ -1,0 +1,116 @@
+---
+title: SPT/1.1 relay guide
+description: "What a relay adds for SPT/1.1, section by section from the specification."
+---
+
+SPT/1.1 is strictly additive over [SPT/1](/guides/spt-1/relay/): the `/v1` endpoints and the
+descriptor stay version 1, and a 1.0 client interoperates with a 1.1 relay. Read the SPT/1
+guide first, then add what [SPT/1.1](/specs/spt-1-1/) freezes. Every section below is Frozen
+in §1.3 of that document, and each carries its own status: nothing is implemented before its
+section is Frozen and has vectors.
+
+## Step 1: advertise capabilities (§2)
+
+Descriptor label 12 was reserved in 1.0; 1.1 activates it.
+
+| Code | Name | Means |
+|---:|---|---|
+| 1 | `ACCOUNT_SYNC` | One encrypted sync slot per account (§8) |
+| 2 | `DEVICE_REVOCATION` | §5-§7 fully deployed: revocation, refresh, last resort |
+| 3 | `PRIMARY_RELAY` | Accepts and preserves the `relay.primary` profile key (§9) |
+
+```text
+descriptor label 12 = [1, 2, 3]   only when ALL of those services are fully deployed
+```
+
+Advertise a code **only** when its service is complete (§2.2). Never reuse a code. Clients
+re-read label 12 on every descriptor refresh.
+
+## Step 2: `MANIFEST_UPDATE` (operation 22) (§5.1, §6)
+
+A complete, root-signed manifest set, one manifest per device, all at one new epoch.
+
+```text
+request:  {0: [manifest-COSE, ...]}     every ACTIVE device, same account, same epoch
+response: {0: dropped (uint)}           queued letters discarded on this relay
+checks:   each manifest verifies under the account root
+          one account id and one epoch across the set
+          epoch strictly greater than stored (and than the tombstone)
+          covers every device held active
+          transitions legal: active -> revoked | expired, never back
+```
+
+Process it serially with `DEVICE_ADD` for one account, so epoch, coverage and stores are one
+atomic step (§5.1).
+
+## Step 3: revocation effects (§5.2)
+
+On storing a manifest that marks a device `revoked`, immediately:
+
+- reject new routing to that device;
+- **drop every queued letter addressed to it** and report the count in the response (the client shows "N queued messages were discarded");
+- leave other devices, the account identity and the directory alone;
+- keep its public keys and manifest history for verifying old signatures.
+
+## Step 4: the tombstone (§5.3)
+
+Persist, per account-root fingerprint, the highest manifest epoch ever accepted, and keep it **across account deletion**. A returning device must present a strictly higher epoch, else `AUTHORIZATION_FAILED` with `{0: minimum epoch}` (disclosed only after the manifest verifies).
+
+## Step 5: manifest refresh and expiry gating (§6)
+
+Refresh is the same operation: identical device list and statuses, epoch +1, a new validity.
+
+- A relay MUST still accept `MANIFEST_UPDATE` from an expired account (§6.2).
+- It MAY reject everything else with `MANIFEST_EXPIRED` (code 28) - but SHOULD accept `LOOKUP`, and MUST NOT accept `SEND`, prekey uploads or stream subscriptions.
+- Reject a validity interval over 30 days, empty, or already lapsed (§6.4).
+
+## Step 6: last-resort delivery (§7)
+
+At bundle assembly (`LOOKUP`) only, and only when no unreserved one-time prekey exists:
+
+```text
+offer the device's flagged last-resort prekey (device-entry label 6 = 1)
+caps: 30 offers per hour per target device, 100 over one key's life, per requesting account
+never offer a lapsed key; never consume it (it is shared until rotated)
+```
+
+A sender cannot request it: if you do not offer it, the outcome is `PREKEYS_EXHAUSTED` (§7.2). Replace the key when a new flagged record arrives; keep at most one per device.
+
+## Step 7: account sync (§8)
+
+One opaque blob chain per local account, at most 16 generations.
+
+```text
+SYNC_PUT (23): {0: generation >= 1, 1: blob <= 524288 octets} -> {0: stored generation}
+SYNC_GET (24): {0: generation?} -> {0: generation, 1: blob}
+
+above current:  accepted, older generations pruned to the window
+equal, same:    idempotent success
+equal/lower, different bytes: SYNC_CONFLICT (29)
+empty slot or pruned generation: SYNC_NOT_FOUND (30)
+> 2^32-1 or > window ahead: INVALID_ENVELOPE
+```
+
+The slot comes from the **authenticated account**, never the body (§8.1). You never
+interpret the blob: the only defined format is the SPBC container, already AEAD-protected.
+Apply the §6.2 expiry gate.
+
+## Step 8: primary relay (§9)
+
+If you advertise code 3, accept the `relay.primary` extension key on every account's profile as a core key, validate it (`{server id 96 hex}@{host}`, ≤ 512 octets, no controls), and serve it exactly as stored. Never rewrite it; it is advisory (§9.3).
+
+## Step 9: additive services (§12)
+
+Stream resume, quota visibility and `Retry-After` carry no capability code: clients probe and fall back to 1.0 behaviour (§2.3).
+
+## Step 10: DNS discovery (§13)
+
+SPT-013 publishes two-way records that decouple the address domain from the relay's endpoint. Serve the forward and reverse records as §13 defines them, and keep the descriptor authoritative for identity: DNS only points.
+
+## Step 11: metadata padding is not yours (§10)
+
+Padding is a client feature inside peer content: you never decrypt it, so it costs you nothing and needs no code.
+
+## Step 12: conformance
+
+Look for the vectors of §2.5, §4.8, §8.9 and §9.4 (registered in both reference repositories, Appendix A of the 1.1 spec), and enforce the honest advertisement rule: a half-deployed service is a specification violation.
