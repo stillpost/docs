@@ -1,0 +1,30 @@
+---
+title: About PAMP
+description: The PAMP document set, how to read it, and where each kind of reader starts.
+---
+
+PAMP is Stillpost's current protocol, specified as a family of independent drafts, each
+`draft-malakar-pamp-<name>-00.md` in the protocol repository. The sidebar lists every one;
+each page is the normative text of that draft, synced from the repository.
+
+## How the drafts fit together
+
+- **Read first:** *architecture* (the shape), *core* (identity, key schedule, ratchet,
+  pairing), *relay* (what a home does) and *locator* (how a contact is found and proved).
+- **Then, for your role:** *https*, *ble*, *lora* or *envelopefile* for a bearer;
+  *content* for messages; *devices* for multiple devices; *rooms* and *groups* for groups;
+  *calls* for voice and video; *shaping* for traffic analysis; *onion* and *direct* for
+  routing.
+- **For assurance:** *properties* (what is claimed, and whether the artifact exists),
+  *performance*, *threshold*, *stillcode*.
+
+## Versions
+
+Each draft page carries its version in the title (`-00` today). A new revision is a new
+version of that draft, and the version picker on the landing site follows the filename.
+The implementation status and every open point are in `pamp-spec/STATUS.md` in the
+repository.
+
+## Citing
+
+The drafts are cited by document and section, for example "core draft, §Ratchet".

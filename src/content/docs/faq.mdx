@@ -1,29 +1,102 @@
 ---
 title: FAQ
-description: Short answers to the questions that come up first.
+description: Questions grouped by what they are about, each answered from the specs.
 ---
 
-**Do I need a relay/home?** No. An account starts with none; messages can travel by envelope
-file, BLE or LoRa. A home stores your mail while you're offline and runs your locator log.
+Questions grouped by what they are about. Each answer names the document that settles it;
+the specification pages carry the full text.
 
-**Which home should I use?** One you trust for availability, not for confidentiality: it
-cannot read your mail. Add more than one if you want. There is no default.
+## Accounts and keys
 
-**What if I lose my device?** Recover with the 24-word phrase on a new device; it revokes the
-lost one. If you lose every device *and* the phrase, the account is gone: nobody can reset it.
+### What is an account?
+Its keys. A root key from the 24-word recovery phrase, and the 48-byte account id derived
+from it (core draft, §Identity). There is no signup and no server-side account.
 
-**Where is my recovery phrase stored?** Nowhere. It is shown once, and again only if a session
-still holds it. You can copy or save it encrypted from `:recovery`.
+### Where is my recovery phrase stored?
+Nowhere. It is shown once, and again only if a session still holds it (locator and devices
+drafts: a client must not store it, screenshot it, or put it in a keychain for you).
+`:recovery` can copy it or save it encrypted under a passphrase you choose.
 
-**Is there a server that knows who I am?** No account server exists. Homes see mailbox tokens,
-not names; your record is a key, not a profile.
+### What happens if I lose every device and the phrase?
+The account is unreachable for good. Nobody can reset it, because nobody holds the key.
 
-**Which protocol version should I implement?** PAMP is current. SPT/1 and SPT/1.1 are the earlier
-generation; a relay publishes what it speaks in its descriptor.
+### Why does a fresh account have no root key in a new terminal?
+The root key is never written to disk (by design); a process holds it only while it is
+doing root-signed work. A device without it is still a full device: it can message, and
+sign its own roster updates, chained back to the last root-signed one.
 
-**Can a home be compelled to hand over messages?** It can hand over what it holds: sealed
-envelopes. It cannot decrypt them. A seizure should come with a disclosure that burns the
-affected mailboxes, and a coerced home stops signing fresh canaries.
+## Homes and relays
 
-**Why is a message sometimes "dropped" in the log?** A content type your client does not know
-is dropped and logged, by rule, rather than crashing. Unknown *is* handled.
+### Do I need a home?
+No. An account starts with none, and messages can travel by envelope file, BLE or LoRa.
+A home stores your mail while you're offline and runs your locator log.
+
+### Can a home read my messages?
+No. It stores sealed envelopes: tokens, size classes and ciphertext (relay draft). It sees
+which mailbox talks to which, and when; shaping bounds that, it doesn't remove it.
+
+### What stops a home lying to me?
+Signed heads, Merkle proofs, pinned keys, and split-view evidence from gossip (locator
+draft, §Key transparency). Canaries and disclosures cover coercion (relay draft).
+
+### Why a canary, and why must it be signed by a person?
+A canary says "as of this time, nothing has been compelled". A timer that signs it would
+keep a seized home looking healthy, so it is signed by the operator; the chain (sequence
+and previous hash) stops forks and rollbacks.
+
+## Devices
+
+### How many devices can an account have?
+The roster lists them all with leases (30 days by default, 1 to 365, devices draft). A
+device cannot renew its own lease.
+
+### What is "retired" versus "compromised"?
+Retired: removed forward, cannot read new messages, rooms rekey. Compromised: that, plus
+a signed remote-wipe request and a forced rekey of every contact session (core draft,
+§Revocation).
+
+### Can I add a device without the recovery phrase?
+Yes. Pairing (core draft, §Pairing): the existing device shows a code; the new device joins;
+the existing device accepts. The roster update is signed by the root if it is at hand, and
+by the current device otherwise.
+
+## Messaging
+
+### Which protocol should I implement?
+PAMP, the current one. SPT/1 and SPT/1.1 are the earlier generation, still served by the
+Go relay.
+
+### Why did a message not show?
+A content type the client does not know is dropped and logged, never crashed on (content
+draft). Check the log; `:view` and the log views keep it.
+
+### How are attachments sent?
+The message carries a manifest (mime, size, key, chunk refs); the sealed chunks travel
+separately: an envelope file here, or the media store (content draft, §Attachment).
+
+### Is compression allowed?
+Not of a message's plaintext: "A client MUST NOT compress the plaintext before sealing it"
+(architecture draft), because compression before encryption leaks length. Attachments may
+be compressed before sealing, and the TUI labels that `application/gzip`.
+
+## Security
+
+### Is it post-quantum?
+Yes: hybrid KEM (X448 + ML-KEM-1024) and hybrid signatures (Ed448 + ML-DSA-87) throughout
+(core draft).
+
+### What if a home is seized?
+It can hand over sealed envelopes, which it cannot decrypt. It should publish a seizure
+disclosure naming the mailboxes, which burns them, and a coerced home stops producing fresh canaries.
+
+### What is proved, and what is only claimed?
+The properties draft keeps *artifact* and *target* apart. Today the rooms-denial proof is
+verified; the core and pairing proofs are open. See Properties.
+
+## Development
+
+### How do I contribute?
+See Contribute. A second implementation is the strongest contribution.
+
+### Why do specifications live in the repository and not here?
+They do: this site syncs them from the protocol repository at build time, so it cannot drift.

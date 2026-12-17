@@ -1,8 +1,44 @@
 // The stillpost docs site (docs.stillpost.dev), built with Astro and
-// Starlight. Content is in src/content/docs; the sidebar below is the
-// site's structure.
+// Starlight. Written content is in src/content/docs; the normative texts
+// under src/content/docs/specs are synced from the protocol repository at
+// build time (scripts/sync-specs.mjs), so the sidebar's specification
+// entries are built from what the sync produced.
+import { existsSync, readdirSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+
+const ACRONYMS = {
+  ble: 'BLE',
+  lora: 'LoRa',
+  https: 'HTTPS',
+  sframe: 'SFrame',
+  'envelopefile': 'Envelope files',
+  'stillcode': 'Stillcode',
+  'architecture': 'Architecture',
+  'properties': 'Properties',
+  'performance': 'Performance',
+  'threshold': 'Threshold',
+  'onion': 'Onion',
+  'core': 'Core',
+  'relay': 'Relay',
+  'locator': 'Locator',
+  'devices': 'Devices',
+  'rooms': 'Rooms',
+  'groups': 'Groups',
+  'calls': 'Calls',
+  'content': 'Content',
+  'direct': 'Direct',
+  'shaping': 'Shaping',
+};
+
+const drafts = existsSync('src/content/docs/specs/pamp')
+  ? readdirSync('src/content/docs/specs/pamp')
+      .filter((f) => f.endsWith('.md') && f !== 'index.mdx')
+      .map((f) => f.replace(/\.md$/, ''))
+      .sort()
+  : [];
+const draftLabel = (slug) =>
+  `${ACRONYMS[slug] || slug[0].toUpperCase() + slug.slice(1)} (-00)`;
 
 export default defineConfig({
   site: 'https://docs.stillpost.dev',
@@ -21,13 +57,26 @@ export default defineConfig({
           items: [{ label: 'Using Stillpost', slug: 'using' }],
         },
         {
+          label: 'Specifications',
+          items: [
+            { label: 'All versions', slug: 'specs' },
+            { label: 'SPT/1 (Amanita)', slug: 'specs/spt-1' },
+            { label: 'SPT/1.1 (Boletus)', slug: 'specs/spt-1-1' },
+            {
+              label: 'PAMP (-00)',
+              items: [
+                { label: 'About PAMP', slug: 'specs/pamp' },
+                ...drafts.map((d) => ({ label: draftLabel(d), slug: `specs/pamp/${d}` })),
+              ],
+            },
+          ],
+        },
+        {
           label: 'Protocol',
           items: [
             { label: 'The protocol family', slug: 'protocol' },
-            {
-              label: 'PAMP',
-              items: [{ label: 'The PAMP drafts', slug: 'protocol/pamp' }],
-            },
+            { label: 'PAMP notes', slug: 'protocol/pamp' },
+            { label: 'SPT/1 and SPT/1.1 notes', slug: 'protocol/spt' },
           ],
         },
         {
@@ -50,6 +99,7 @@ export default defineConfig({
           ],
         },
         { label: 'FAQ', slug: 'faq' },
+        { label: 'Contribute', slug: 'contribute' },
       ],
     }),
   ],

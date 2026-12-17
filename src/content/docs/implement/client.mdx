@@ -3,45 +3,144 @@ title: Implementing a client
 description: A PAMP client from the key schedule up, with or without the library.
 ---
 
-A client holds an account's keys, talks to homes, and opens and closes sessions with contacts and with its own devices.
+A client holds an account's keys, talks to homes, and opens and closes sessions with
+contacts and with its own devices. The [core draft](https://github.com/stillpost/protocol/tree/main/pamp-spec/drafts)
+is normative; this page is the practical path, with the library and without it.
 
 ## With the library
 
-The `stillpost-client` crate (Rust) is the reference implementation: key schedule, ratchet, sessions,
-locator, pairing, rooms, media, and the bearers. The terminal client `stillpost-tui` and the Android
-client use it.
+`stillpost-client` (Rust) is the reference client. A complete flow:
 
-## The moving parts (PAMP core and locator)
+```rust
+use stillpost_client::{Client, Config, HttpTransport, RootAuthority};
 
-1. **Identity**: a root key from the recovery phrase (Argon2id), a device signing key (Ed448 + ML-DSA-87)
-   and a device KEM key (X448 + ML-KEM-1024). The account id is 48 bytes, derived from the root public key.
-2. **The roster**: the account's devices, signed by the root or by a current device (the signer rules),
-   carried in the locator record.
-3. **The key schedule** when starting a session:
+// 1. A new account. No home is assumed: the config names one only if you have one.
+let (authority, phrase) = RootAuthority::generate()?;
+let mut client = Client::join(Config::new("/tmp/store", "laptop"), &authority)?;
+// `phrase` is the 24 words. Show it once; never store it.
 
-   ```
-   salt0 = SHA-512("pamp/salt0/1" || account_A || account_B)   // sorted
-   PRK   = HKDF-Extract(salt0, ss_intro || ss_psk)
-   K_root = HKDF-Expand(PRK, "pamp/root/1", 64)
-   ```
+// 2. A home: derive its id from the key it serves, then publish your record.
+let transport = HttpTransport::new("https://relay.example");
+let pk = transport.home_key()?;                     // pin it first
+let mut home_id = [0u8; 32];
+home_id.copy_from_slice(&sha2::Sha512::digest(&pk)[..32]);
+let home = stillpost_client::protocol::HomeEntry {
+    url: "https://relay.example".into(),
+    home_id,
+    bearer_profile: 1,
+    turn_url: String::new(),
+    intro_mailbox_token: random_token(),            // fresh per account
+};
+client.locator(&authority, 1, home)?;
+client.register_intro_mailbox(&transport)?;
+client.publish_locator(&transport)?;
 
-   `ss_intro` is the hybrid KEM secret; `ss_psk` is the pairing secret or 32 zero bytes.
-4. **The ratchet**: `K_mk = HKDF-Expand(K_ck, "pamp/msg/1", 32)`, `K_mac` likewise, and
-   `K_ck' = HKDF-Expand(K_ck, "pamp/ck/next/1", 64)` after each message. The reference implementations use one
-   chain per direction (a -01 pin, since a single chain desynchronises when messages cross).
-5. **First contact**: look the contact up through the log (verify the record), encapsulate to each device's KEM key, send the first message to the intro mailbox, and receive the reply-path announcement.
-6. **The mailbox**: a token derived per session, home and epoch; capabilities to deposit and fetch; signed acks
-   to verify.
-7. **Devices**: pairing (PSK session), the sync blob, revocation, leases.
-8. **Content**: the content types of the content draft, inside the seal; the outer envelope carries only tokens,
-   size class, time class and the sealed body.
-9. **Shaping**: pad every envelope to its size class (256 B to 1 MiB) before sealing.
+// 3. First contact, from a contact code (the log gives the record, proved).
+let code = /* the peer's pamp::ContactCode */;
+let (found, ack) = alice.first_contact(&code, "hello", &transport)?;
+assert!(ack.is_some(), "or none if a session already existed");
 
-## Without a home
+// 4. The recipient takes it in (the intro mailbox, then the reply path).
+let pairs = bob.receive_intro(&transport)?;
 
-Envelope files, BLE and LoRa carry the same envelopes under the zero-home mailbox derivation. A first message can travel that way under the recipient's intro token.
+// 5. A reply over the session the first message made.
+let cap = bob.peer_deposit_capability(&alice_id)?;
+bob.send_text(&alice_id, "hi back", &transport, &cap)?;
+let got = alice.receive_from(&bob_id, &transport, &alice_cap)?;
+```
 
-## Keeping it honest
+The terminal client uses exactly these calls; its source is the worked example.
 
-- Verify home acks, locator heads and canaries; pin keys on first use; refuse loudly on a mismatch.
-- Never store the recovery phrase, never put the root key on disk, and show the phrase only on request.
+## The moving parts
+
+### Identity
+
+- A **root key** from the recovery phrase: Argon2id (64 MiB, t=3, p=1, the label as salt).
+- A **device signing key** (Ed448 + ML-DSA-87) and a **device KEM key** (X448 + ML-KEM-1024).
+- The **account id**: 48 bytes, `SHA-512("pamp/account-id/1" || CBOR(pk))[..48]`.
+
+```rust
+let id = pamp::crypto::account_id(&root_pk)?;  // 48 bytes
+```
+
+### The roster
+
+The account's devices, signed by the root or by a current device. It travels in the
+locator record, and a device-signed update carries the chain back to the last root-signed
+roster.
+
+### The key schedule
+
+Both sides must derive the same keys, so the account ids are ordered:
+
+```
+salt0  = SHA-512("pamp/salt0/1" || account_A || account_B)
+PRK    = HKDF-Extract(salt0, ss_intro || ss_psk)
+K_root = HKDF-Expand(PRK, "pamp/root/1", 64)
+K_ck   = HKDF-Expand(K_root, "pamp/chain/1", 64)
+```
+
+`ss_psk` is the pairing PSK or 32 zero bytes; `ss_intro` is the hybrid KEM secret.
+
+```rust
+let keys = pamp::key_schedule(&a_id, &b_id, &ss_intro, &[0u8; 32]);
+```
+
+### The ratchet
+
+```
+K_mk_i   = HKDF-Expand(K_ck_i, "pamp/msg/1", 32)
+K_mac_i  = HKDF-Expand(K_ck_i, "pamp/mac/1", 32)
+K_ck_i+1 = HKDF-Expand(K_ck_i, "pamp/ck/next/1", 64)
+```
+
+The reference implementation keeps one chain per direction (a `-01` pin: one chain
+desynchronises as soon as messages cross). Skipped keys are kept bounded (1000 keys, 7 days)
+and zeroed after use. A rekey heals the chain it rides:
+`K_ck' = HKDF-Expand(HKDF-Extract(SHA-512("pamp/rekey/salt/1"), K_ck || r), "pamp/rekey/1", 64)`.
+
+### First contact
+
+1. Look the contact up through the log (`locator-resolve`, `locator-get`), verify the head
+   signature, the proof against your remembered head, the record's signature and the
+   contact token.
+2. For each active device, encapsulate to its KEM key (a one-time spool key for the
+   intro-owning device when available) and open a session.
+3. Seal your text and send a `FirstMessage` (`session-init` plus the sealed body) to the
+   intro mailbox, with the intro capability from the contact code.
+4. The recipient answers with its epoch-0 announcement: that is the reply path.
+
+### The mailbox
+
+```
+token = HMAC-SHA-512(k_mbox, "pamp/mailbox/1" || recipient || home-id || uint64(epoch) || 0x01)[0..32]
+```
+
+You deposit under the peer's token with the peer's capability, fetch your own with yours,
+and verify the home's signed ack on every deposit. A rekey rotates the mailbox epoch
+(announced with content type 20).
+
+### Devices
+
+Pairing: the existing device shows a code carrying a commitment, a PSK and a host; the
+new device fetches the sealed bundle, verifies it against the commitment, sends its hello,
+and the existing device signs the roster, re-publishes, and sends the grant. The two
+devices then run a session with the PSK.
+
+Leases: 30 days by default, 1 to 365; a device cannot renew its own. Revocation is
+*retired* or *compromised* (which adds a wipe request and rekeys every contact).
+
+### Content and shaping
+
+A content item is `{1: type, 2: payload, 3: ttl, 4: thread, 5: parent, ? 6: parent author}`.
+The envelope is `{1: token, 2: size class, 3: time class, 4: sealed body}`: pad every
+sealed body to its size class (256 B to 1 MiB) before sending.
+
+## Without a library
+
+In any language, you need: deterministic CBOR, Ed448 + ML-DSA-87 and X448 + ML-KEM-1024
+(key generation, sign/verify, encapsulate/decapsulate), HKDF-SHA-512, AES-256-GCM,
+HMAC-SHA-512, SHA-512, Argon2id, and a Merkle proof verifier. Then follow the sections above in
+order, and check each step against the test vectors (`testvectors/` in the protocol
+repository): the key schedule, the envelope encoding and the pairing payload are the ones
+most often got wrong.

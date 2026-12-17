@@ -1,0 +1,25 @@
+---
+title: SPT/1 and SPT/1.1
+description: The first-generation Stillpost protocols and their specs.
+---
+
+SPT/1 and SPT/1.1 are Stillpost's first-generation wire protocols, specified in
+`SPECIFICATION.md` and `SPECIFICATION-1.1.md` at the root of the
+[protocol repository](https://github.com/stillpost/protocol). They are the protocol the
+Go relay speaks, and stillpost.dev/v1/ serves the frozen text.
+
+## Versions
+
+- **SPT/1 (Amanita)**: frozen 1.0.
+- **SPT/1.1 (Boletus)**: current of that line, frozen 1.1. Minor versions are strictly
+  additive, so a 1.0 client interoperates.
+
+A relay announces what it speaks in its descriptor at `/v1/descriptor` (and the unversioned
+`/descriptor` bootstrap path), so a client discovers the version before talking.
+
+## Where PAMP differs
+
+PAMP (the current protocol) is a clean break: its own identity model, key schedule
+and document set. The two share the goal, not the wire. If you are starting today,
+implement PAMP; see [PAMP](/protocol/pamp/). For SPT specifics, read the specifications:
+they are normative, and this page only orients.

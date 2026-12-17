@@ -1,3 +1,10 @@
 node_modules/
 dist/
 .astro/
+.vercel
+.env*
+
+# Synced from the protocol repository at build time.
+src/content/docs/specs/spt-1/
+src/content/docs/specs/spt-1-1/
+src/content/docs/specs/pamp/*/

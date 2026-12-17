@@ -1,49 +1,138 @@
 ---
 title: Implementing a relay
-description: Running or writing a Stillpost relay, for SPT/1 and PAMP, with or without the libraries.
+description: Running or writing a Stillpost home, for SPT/1 and PAMP, with or without the libraries.
 ---
 
-A **home** (relay) stores sealed envelopes and serves a locator log. It cannot read messages: it holds
-ciphertext, mailbox tokens and capability *hashes*.
+A **home** (relay) stores sealed envelopes and serves a locator log. It cannot read
+messages: it holds ciphertext, mailbox tokens and capability *hashes*. This page is the
+practical path: run the reference relay, or build your own against the relay draft.
 
-## With the library
+## Run the reference relay
 
-- **PAMP**: the `stillpost-relay` crate (Rust, in the relay repository) is the reference home. Build the `stillpost-relay` binary and run it:
+The PAMP home is the `stillpost-relay` crate in the [relay repository](https://github.com/stillpost/relay):
 
-  ```sh
-  PAMP_HOME_KEY=$(your 306 hex chars) PAMP_STORE=/data/pamp.db stillpost-relay 127.0.0.1:8080
-  ```
+```sh
+# The home's signing key: 153 bytes as hex (Ed448 + ML-DSA-87 + ML-KEM-1024
+# seed parts). Generate once, keep it secret, keep it across restarts.
+PAMP_HOME_KEY=$(python3 -c "import os; print(os.urandom(153).hex())") \
+PAMP_STORE=/var/lib/stillpost/pamp.db \
+stillpost-relay 127.0.0.1:8080
+```
 
-  `PAMP_HOME_KEY` is the home's signing key seed (153 bytes: Ed448, ML-DSA-87, ML-KEM-1024 parts); keep it secret and persistent. `PAMP_STORE` is its SQLite state.
-- **SPT/1 and SPT/1.1**: the Go relay in the same repository (`cmd/stillpost-server`).
+Environment:
 
-The two run side by side: the Rust relay takes the public port, serves PAMP at `/pamp/v1/*`, and forwards everything else
-to the Go relay, which serves SPT and TURN.
+| Variable | Meaning |
+|---|---|
+| `PAMP_HOME_KEY` | The home's key seed, hex. Without it the key is ephemeral (development only). |
+| `PAMP_STORE` | SQLite state. Without it, memory only. |
+| `PAMP_PUBLIC_URL` | The home's public URL, for its hop record. |
+| `PAMP_RETENTION_DAYS` | Retention, in days (two generations: 1.5 to 2x). |
+| `PAMP_CANARY_KEY` | The operator's canary public key, hex (see below). |
 
-## Writing your own (without the library)
+Then check it:
 
-What a PAMP home must implement, from the relay draft:
+```sh
+curl -s https://relay.example/pamp/v1/home-key | wc -c   # 4217 bytes
+curl -s https://relay.example/pamp/v1/canary  | xxd | head -2
+```
 
-1. **The transport**: HTTPS with TLS 1.3 only (no 0-RTT), a CBOR request and response per operation.
-2. **Mailboxes**: keyed by a 32-byte token the client derives; it never sees the key it came from.
-   Operations: `deposit`, `fetch`, `ack`, `prekey-count`, `mailbox-delete`.
-3. **Capabilities**: you receive a capability and store only `SHA-512(capability)[..32]`, bound to
-   a mailbox, scope and expiry (`capability-issue`). A wrong capability is refused.
-4. **Signed acknowledgements**: every deposit is answered `{1: seq, 2: sig, 3: time-bucket}`, signed by the home key over the
-   documented input. Clients refuse an unsigned or mismatched one.
-5. **The locator log**: an append-only, Merkle-logged record per account label, with signed heads
-   (`locator-get`, `locator-publish`, `locator-resolve`), and `home-key` serving the canonical public key.
-6. **Canaries and seizure disclosures**: a signed statement, fresh within the profile deadline, showing the home is
-   alive; a canary is signed only by the operator, and a disclosure burns the mailboxes it names.
-7. **Push wake-ups** (optional): content-free notifications.
-8. **Limits**: per-IP and per-capability rate limits (answering `429` with `Retry-After`), retention, and the size
-   classes.
+The SPT/1 and SPT/1.1 relay is the Go binary in the same repository (`go build ./cmd/stillpost-server`).
 
-You can drop the `home-key` server only at your peril: clients pin it on first use and refuse a home whose key changes.
+## The operator's duties
 
-## The operator's parts
+```sh
+# Sign a fresh canary (it chains onto the last one), and check the age.
+stillpost-relay canary
+stillpost-relay canary-age     # exits 1 when due: a cron may run it, and it never signs
 
-- `stillpost-relay canary` signs a canary (chained to the last); `canary-age` reports its age (never signs: a canary
-  signed by a timer would keep looking healthy after compulsion).
-- `stillpost-relay disclose TOKEN...` signs a seizure disclosure.
-- With `PAMP_CANARY_KEY`, canaries must come from the operator's key: `canary-keygen`, `canary-sign`, `canary-submit`.
+# Disclose a seizure: this burns the named mailboxes at once.
+stillpost-relay disclose <mailbox-token-hex>...
+
+# With an operator-held key (PAMP_CANARY_KEY set), the home cannot sign:
+stillpost-relay canary-keygen canary.key             # offline; prints the public key
+stillpost-relay canary-sign --key canary.key --chain-from <hex of the last canary>
+stillpost-relay canary-submit <signed canary hex>
+```
+
+A canary is *why* a client can tell a healthy home from a coerced one, so it must be signed by a
+person at the controls, not by a timer. If a timer signed it, a seized home would keep looking
+fresh.
+
+## Writing a home from scratch
+
+The relay draft is the normative text. The operations you must implement:
+
+### 1. Transport and encoding
+
+HTTPS, TLS 1.3 only, no 0-RTT (a replayed deposit would store twice). Bodies are
+deterministic CBOR; errors are `{1: code, 2: title, 3: detail}`, and `429` carries
+`Retry-After`.
+
+### 2. Mailboxes
+
+A client derives a 32-byte mailbox token; you index by it and never learn the key:
+
+```
+token = HMAC-SHA-512(k_mbox, "pamp/mailbox/1" || recipient || home-id || uint64(epoch) || 0x01)[0..32]
+```
+
+Operations: `deposit`, `fetch`, `ack`, `prekey-count`, `mailbox-delete`.
+
+### 3. Capabilities
+
+You receive a capability (32 bytes) and store only what you need to check it:
+
+```
+stored = SHA-512(capability)[0..32]
+```
+
+bound to the mailbox, a scope (deposit, read) and an expiry, via `capability-issue`.
+Never log or store the capability itself.
+
+### 4. Signed acknowledgements
+
+Every deposit is answered with `{1: seq, 2: sig, 3: time-bucket}`, where `sig` is the
+home key's hybrid signature over the canonical input. The library builds it:
+
+```rust
+use stillpost_relay::Relay;
+
+// in your deposit handler, after storing:
+let bucket = now_secs() / 60;
+let input = pamp::ack_input(&home_id, seq, &envelope.body, bucket, &mailbox_token)?;
+let sig = pamp::crypto::root_sign(&home_key, &input);
+let ack = pamp::Ack { seq, sig, time_bucket: bucket };
+```
+
+A client refuses an ack that does not verify under its pinned key: that is how it knows
+the home, and not a middlebox, signed.
+
+### 5. The locator log
+
+An append-only log of locator records, keyed by a label derived from the account id
+(`pamp::kt_label`), with signed heads and Merkle proofs:
+
+- `locator-resolve`: contact token to label.
+- `locator-get`: label to record and proof.
+- `locator-publish`: a record, after checking its signature and version.
+- `home-key`: the canonical public key, for pinning.
+
+A client pins your key on first use and refuses a home that presents another.
+
+### 6. Statements: canary and disclosure
+
+The canary is a signed statement `{1: "pamp/canary/1", 2: bucket, ? 3: sequence, ? 4: previous}`.
+Clients keep a chain mark per home. Serve it at `GET /pamp/v1/canary`; serve disclosures as a
+CBOR array at `GET /pamp/v1/disclosures`.
+
+### 7. Limits and retention
+
+Per-IP and per-capability rate limits, size classes enforced (`fits_class`), retention with two
+generations, and push wake-ups that never carry envelope data.
+
+## Testing your home
+
+- The conformance vectors in the protocol repository (`testvectors/`).
+- Differential testing (the properties document's IMPL-2): run your relay and the reference relay
+  on the same random traces and compare.
+- The client's probes: they check acks, the log, the canary and the disclosures from the outside.
