@@ -1,0 +1,11 @@
+---
+// The version picker beside the theme picker, on every page: the header
+// is the one place Starlight renders on all of them, synced spec pages
+// included (they cannot import components of their own).
+import Default from '@astrojs/starlight/components/ThemeSelect.astro';
+import VersionPicker from './VersionPicker.astro';
+---
+<div style="display: flex; align-items: center; gap: .75rem;">
+  <VersionPicker />
+  <Default />
+</div>

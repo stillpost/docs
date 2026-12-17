@@ -42,7 +42,10 @@ const LABELS = {
   'stillcode': 'Stillcode',
   'architecture-00': 'Architecture',
 };
-const label = (stem) => LABELS[stem] || stem[0].toUpperCase() + stem.slice(1).replace(/-00$/, '') + (/00$/.test(stem) ? ' (-00)' : '');
+const label = (stem) =>
+  stem === 'index'
+    ? 'Overview'
+    : LABELS[stem] || stem[0].toUpperCase() + stem.slice(1).replace(/-00$/, '') + (/00$/.test(stem) ? ' (-00)' : '');
 
 // One version's pages under a directory, index first.
 function tree(dir, slugRoot) {
@@ -71,15 +74,15 @@ function tree(dir, slugRoot) {
 }
 
 const versionItems = ({ id }) => {
-  const items = tree(`src/content/docs/${id}`, id).map(({ label, slug }) => ({ label, slug }));
+  const items = tree(`src/content/docs/${id}`, id).map(({ label, slug }, i) => ({
+    label: i === 0 ? 'Start here' : label,
+    slug,
+  }));
   const specs = tree(`src/content/docs/specs/${id}`, `specs/${id}`);
   if (specs.length) {
     items.push({
       label: 'Specifications',
-      items: specs.map(({ label, slug }, i) => ({
-        label: i === 0 ? 'The specification' : label,
-        slug,
-      })),
+      items: specs.map(({ label, slug }) => ({ label, slug })),
     });
   }
   const guides = tree(`src/content/docs/guides/${id}`, `guides/${id}`);
@@ -117,7 +120,10 @@ export default defineConfig({
       sidebar: VERSIONS.map((v) => ({ label: v.label, items: versionItems(v) })),
       // One sidebar config, filtered to the current version per page
       // (Starlight has no per-version sidebar of its own).
-      components: { Sidebar: './src/components/Sidebar.astro' },
+      components: {
+        Sidebar: './src/components/Sidebar.astro',
+        ThemeSelect: './src/components/ThemeSelect.astro',
+      },
     }),
   ],
 });
