@@ -1,0 +1,23 @@
+---
+title: The libraries
+description: The crates in the protocol workspace, and what each is for.
+---
+
+All the libraries live in the [protocol repository](https://github.com/stillpost/protocol), a Rust workspace:
+
+| Crate | What it is |
+|---|---|
+| `pamp` | The protocol itself: deterministic CBOR types, crypto (hybrid KEM and signatures, key schedule, ratchet), envelopes, locator, rooms, calls, sync, content types, bearers' framing. No networking, no storage. |
+| `stillpost-client` | A client: sessions, locator lookup and publishing, pairing, devices, rooms, media and attachment helpers, envelope files, BLE and LoRa bearers (the OS adapters behind features), onion hops, and the HTTPS transport. |
+| `stillpost-relay` | A home: mailboxes, capabilities, signed acks, the locator log, canaries and disclosures, push wake-ups, onion forwarding. It is a service, not a published crate. |
+| `stillcode` | The visual code: encoding bytes into the round identity symbol and rendering it as half-blocks in a terminal. |
+| `pamp-proofs` | The formal models (Tamarin, ProVerif) and their results. |
+
+Outside the workspace: the terminal client `stillpost-tui` (in the client-tui repository) and the Go relay for SPT/1 and
+TURN (in the relay repository).
+
+## Choosing
+
+- Building an app: `stillpost-client`, plus `stillcode` for showing codes.
+- Building a relay: `stillpost-relay` as the reference, or the drafts alone.
+- Working on the protocol itself: `pamp`, with its test vectors and the proofs in `pamp-proofs`.

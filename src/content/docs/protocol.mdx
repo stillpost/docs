@@ -1,0 +1,27 @@
+---
+title: The protocol family
+description: SPT/1, SPT/1.1 and PAMP, and which is which.
+---
+
+Stillpost speaks three protocol generations, all specified in the
+[protocol repository](https://github.com/stillpost/protocol):
+
+| Protocol | Spec | State |
+|---|---|---|
+| **SPT/1** | `SPECIFICATION.md` | The first generation; the Go relay implements it. |
+| **SPT/1.1** | `SPECIFICATION-1.1.md` | The minor update: same shapes, fixed points. |
+| **PAMP** | `pamp-spec/drafts/` | The current protocol: a family of drafts (private messaging, relay, locator, rooms, calls, devices, bearers...). |
+
+## Which one a client speaks
+
+A relay publishes a descriptor at `/v1/descriptor` (and `/descriptor`) with the protocol versions it accepts, so a
+client can discover what it speaks first. PAMP lives under `/pamp/v1/*` on the same relay.
+
+## PAMP
+
+PAMP is the one to implement for new work. It is a set of independent documents: the core
+(identity, key schedule, ratchet, pairing), the relay contract, the locator and key transparency,
+rooms, calls, devices, the bearers (HTTPS, BLE, LoRa, envelope files), shaping, and the properties
+each document claims, with their proof status.
+
+See [The PAMP drafts](/protocol/pamp/).

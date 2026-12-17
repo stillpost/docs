@@ -1,0 +1,58 @@
+---
+title: Using Stillpost
+description: First run, accounts, homes, devices and every command.
+---
+
+The terminal client is `stillpost-tui` (in the [client-tui repository](https://github.com/stillpost/client-tui)). It is a thin
+shell over the `stillpost-client` library; the Android client is the same library in an app.
+
+## First run
+
+```sh
+stillpost-tui
+```
+
+With no account in the store, it opens a welcome screen with three choices:
+
+- **n** creates an account. The recovery phrase is shown once, and you confirm two of its words.
+- **r** recovers an account from its recovery phrase.
+- **p** adds this device to an account you already have, with a pairing code.
+
+Flags skip the screen: `--new NAME`, `--recover PHRASE` (or `--recover -` to type it masked),
+`--pair CODE`.
+
+## Accounts and homes
+
+An account **is** its keys. It starts with **no homes**: nothing is assumed about where your mail is kept.
+
+- `:home add ADDRESS` looks a home up, shows its fingerprint, and asks: **r** registers there, **t** trusts it only, **n** cancels.
+- `:homes` lists them; `:home remove ADDRESS` drops one.
+- `:publish` re-publishes your record.
+
+Several accounts can share one store: `--account NAME` opens `STORE/accounts/NAME`, `:accounts` opens the account menu, and `:account NAME` switches **this session only** (other terminals keep their own).
+
+## Devices
+
+- `:pair` shows a pairing code. On the new device, `--pair CODE` or `:pair accept [none|30|all]`.
+- `:devices` lists them; `:revoke ID [compromised]` retires or revokes one.
+- `:recovery` shows your phrase if this session holds it, or opens 24 boxes to enter it.
+
+## Recovery phrase
+
+24 words, never stored. Anyone with it can take the account over. `:recovery` shows it on request
+with **c** to copy and **s** to save it encrypted to a file; the phrase is asked for again only for
+root-signed actions (publishing an account's *first* record, recovering).
+
+## Messaging
+
+`:add` pastes a contact code. `i` writes, Enter sends, `j`/`k` move, Enter opens.
+
+Without a home, messages still travel:
+
+- `:file write PATH TEXT` hands a message over as an envelope file; `:file read PATH` takes one in.
+- `:ble on`, then `:ble TEXT` over Bluetooth, with an OS adapter.
+- `:lora TEXT` over a LoRa link started with `--lora PORT,FREQ_HZ,SF,BW_HZ`.
+
+## Commands
+
+Press `:` for the command palette (`Tab` completes, Up/Down selects). `:help` lists everything.

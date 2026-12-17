@@ -1,0 +1,29 @@
+---
+title: The PAMP drafts
+description: The PAMP document set, its versions and its status.
+---
+
+PAMP is specified as a family of drafts under `pamp-spec/drafts/` in the protocol repository, each
+`draft-malakar-pamp-<name>-<version>.md`:
+
+- **core**: identity and keys, the key schedule, the ratchet and healing, pairing.
+- **relay**: what a home must do (mailboxes, capabilities, signed acknowledgements, the locator log, canaries).
+- **locator**: contact codes, the locator record, key transparency.
+- **architecture**: how the pieces fit, and what each exposes.
+- **devices**: multiple devices, leases, revocation, the sync blob.
+- **rooms**, **groups**: group messaging and its epoch tree.
+- **calls**: call signalling and media protection.
+- **content**: the message content types.
+- **https**, **ble**, **lora**, **envelopefile**: the bearers.
+- **shaping**: size and time classes.
+- **onion**, **direct**: routing.
+- **performance**, **properties**, **stillcode**, **threshold**.
+
+## Versions and status
+
+The implementation status of every document, and every point the drafts leave open
+(pinned by the reference implementations as `-01` items), is kept in `pamp-spec/STATUS.md`. That file
+is the honest picture: a property marked *target* has a statement but no artifact yet.
+
+The reference implementations pin exact pre-release versions, such as
+`1.0.<build>-draft00`, so a change is never picked up silently.

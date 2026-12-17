@@ -1,0 +1,49 @@
+---
+title: Implementing a relay
+description: Running or writing a Stillpost relay, for SPT/1 and PAMP, with or without the libraries.
+---
+
+A **home** (relay) stores sealed envelopes and serves a locator log. It cannot read messages: it holds
+ciphertext, mailbox tokens and capability *hashes*.
+
+## With the library
+
+- **PAMP**: the `stillpost-relay` crate (Rust, in the relay repository) is the reference home. Build the `stillpost-relay` binary and run it:
+
+  ```sh
+  PAMP_HOME_KEY=$(your 306 hex chars) PAMP_STORE=/data/pamp.db stillpost-relay 127.0.0.1:8080
+  ```
+
+  `PAMP_HOME_KEY` is the home's signing key seed (153 bytes: Ed448, ML-DSA-87, ML-KEM-1024 parts); keep it secret and persistent. `PAMP_STORE` is its SQLite state.
+- **SPT/1 and SPT/1.1**: the Go relay in the same repository (`cmd/stillpost-server`).
+
+The two run side by side: the Rust relay takes the public port, serves PAMP at `/pamp/v1/*`, and forwards everything else
+to the Go relay, which serves SPT and TURN.
+
+## Writing your own (without the library)
+
+What a PAMP home must implement, from the relay draft:
+
+1. **The transport**: HTTPS with TLS 1.3 only (no 0-RTT), a CBOR request and response per operation.
+2. **Mailboxes**: keyed by a 32-byte token the client derives; it never sees the key it came from.
+   Operations: `deposit`, `fetch`, `ack`, `prekey-count`, `mailbox-delete`.
+3. **Capabilities**: you receive a capability and store only `SHA-512(capability)[..32]`, bound to
+   a mailbox, scope and expiry (`capability-issue`). A wrong capability is refused.
+4. **Signed acknowledgements**: every deposit is answered `{1: seq, 2: sig, 3: time-bucket}`, signed by the home key over the
+   documented input. Clients refuse an unsigned or mismatched one.
+5. **The locator log**: an append-only, Merkle-logged record per account label, with signed heads
+   (`locator-get`, `locator-publish`, `locator-resolve`), and `home-key` serving the canonical public key.
+6. **Canaries and seizure disclosures**: a signed statement, fresh within the profile deadline, showing the home is
+   alive; a canary is signed only by the operator, and a disclosure burns the mailboxes it names.
+7. **Push wake-ups** (optional): content-free notifications.
+8. **Limits**: per-IP and per-capability rate limits (answering `429` with `Retry-After`), retention, and the size
+   classes.
+
+You can drop the `home-key` server only at your peril: clients pin it on first use and refuse a home whose key changes.
+
+## The operator's parts
+
+- `stillpost-relay canary` signs a canary (chained to the last); `canary-age` reports its age (never signs: a canary
+  signed by a timer would keep looking healthy after compulsion).
+- `stillpost-relay disclose TOKEN...` signs a seizure disclosure.
+- With `PAMP_CANARY_KEY`, canaries must come from the operator's key: `canary-keygen`, `canary-sign`, `canary-submit`.

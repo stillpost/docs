@@ -1,0 +1,47 @@
+---
+title: Implementing a client
+description: A PAMP client from the key schedule up, with or without the library.
+---
+
+A client holds an account's keys, talks to homes, and opens and closes sessions with contacts and with its own devices.
+
+## With the library
+
+The `stillpost-client` crate (Rust) is the reference implementation: key schedule, ratchet, sessions,
+locator, pairing, rooms, media, and the bearers. The terminal client `stillpost-tui` and the Android
+client use it.
+
+## The moving parts (PAMP core and locator)
+
+1. **Identity**: a root key from the recovery phrase (Argon2id), a device signing key (Ed448 + ML-DSA-87)
+   and a device KEM key (X448 + ML-KEM-1024). The account id is 48 bytes, derived from the root public key.
+2. **The roster**: the account's devices, signed by the root or by a current device (the signer rules),
+   carried in the locator record.
+3. **The key schedule** when starting a session:
+
+   ```
+   salt0 = SHA-512("pamp/salt0/1" || account_A || account_B)   // sorted
+   PRK   = HKDF-Extract(salt0, ss_intro || ss_psk)
+   K_root = HKDF-Expand(PRK, "pamp/root/1", 64)
+   ```
+
+   `ss_intro` is the hybrid KEM secret; `ss_psk` is the pairing secret or 32 zero bytes.
+4. **The ratchet**: `K_mk = HKDF-Expand(K_ck, "pamp/msg/1", 32)`, `K_mac` likewise, and
+   `K_ck' = HKDF-Expand(K_ck, "pamp/ck/next/1", 64)` after each message. The reference implementations use one
+   chain per direction (a -01 pin, since a single chain desynchronises when messages cross).
+5. **First contact**: look the contact up through the log (verify the record), encapsulate to each device's KEM key, send the first message to the intro mailbox, and receive the reply-path announcement.
+6. **The mailbox**: a token derived per session, home and epoch; capabilities to deposit and fetch; signed acks
+   to verify.
+7. **Devices**: pairing (PSK session), the sync blob, revocation, leases.
+8. **Content**: the content types of the content draft, inside the seal; the outer envelope carries only tokens,
+   size class, time class and the sealed body.
+9. **Shaping**: pad every envelope to its size class (256 B to 1 MiB) before sealing.
+
+## Without a home
+
+Envelope files, BLE and LoRa carry the same envelopes under the zero-home mailbox derivation. A first message can travel that way under the recipient's intro token.
+
+## Keeping it honest
+
+- Verify home acks, locator heads and canaries; pin keys on first use; refuse loudly on a mismatch.
+- Never store the recovery phrase, never put the root key on disk, and show the phrase only on request.
