@@ -113,6 +113,8 @@ export default defineConfig({
     '/understand/architecture': '/pamp/understand/architecture',
     '/understand/properties': '/pamp/understand/properties',
     '/understand/threat-model': '/pamp/understand/threat-model',
+    '/pamp/implement/relay': '/guides/pamp/relay',
+    '/pamp/implement/client': '/guides/pamp/client',
     '/implement/relay': '/guides/pamp/relay',
     '/implement/client': '/guides/pamp/client',
   },
