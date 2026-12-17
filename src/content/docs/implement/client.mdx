@@ -1,146 +1,203 @@
 ---
 title: Implementing a client
-description: A PAMP client from the key schedule up, with or without the library.
+description: A PAMP client from the key schedule up, step by step, with or without the library.
 ---
 
 A client holds an account's keys, talks to homes, and opens and closes sessions with
-contacts and with its own devices. The [core draft](https://github.com/stillpost/protocol/tree/main/pamp-spec/drafts)
-is normative; this page is the practical path, with the library and without it.
+contacts and with its own devices. This page is the build order; each step cites the
+[core draft](/specs/pamp/core/) or the draft that fixes it, and ends with a check.
 
-## With the library
+## Step 0: the primitives
 
-`stillpost-client` (Rust) is the reference client. A complete flow:
+You need deterministic CBOR, Ed448 + ML-DSA-87, X448 + ML-KEM-1024, HKDF-SHA-512,
+HMAC-SHA-512, SHA-512, AES-256-GCM and Argon2id. In Rust, use the library:
+
+```sh
+cargo add stillpost-client
+```
+
+**Check:** the test vectors (`testvectors/` in the protocol repository) pass for the key
+schedule and the envelope encoding before you build on them.
+
+## Step 1: the account's keys
+
+From the 24-word phrase, Argon2id (64 MiB, t=3, p=1, the label `pamp/root-derive/1` as
+salt) gives the root key (core draft, §Root keys). Then generate the device's signing key
+(Ed448 + ML-DSA-87) and KEM key (X448 + ML-KEM-1024), and compute the account id:
 
 ```rust
-use stillpost_client::{Client, Config, HttpTransport, RootAuthority};
+use stillpost_client::RootAuthority;
+let (authority, phrase) = RootAuthority::generate()?;   // or from_phrase
+let id = pamp::crypto::account_id(&authority.public())?; // 48 bytes
+```
 
-// 1. A new account. No home is assumed: the config names one only if you have one.
-let (authority, phrase) = RootAuthority::generate()?;
-let mut client = Client::join(Config::new("/tmp/store", "laptop"), &authority)?;
-// `phrase` is the 24 words. Show it once; never store it.
+Store the device keys (in the platform keystore: Keychain, Credential Manager, Secret
+Service), and **never** the phrase (devices draft: no keychain, no screenshot, no copy
+without a warning).
 
-// 2. A home: derive its id from the key it serves, then publish your record.
+**Check:** the same phrase gives the same account id on another machine.
+
+## Step 2: a client and its store
+
+```rust
+use stillpost_client::{Client, Config};
+
+let config = Config::new("/path/to/store", "laptop");
+let mut client = Client::join(config, &authority)?;   // a new device of a new account
+// or: Client::open(config)?  to open an existing store (no root key)
+```
+
+The store is JSON: sessions, contacts, messages, rooms, pins. It is saved after every change.
+
+**Check:** the store file contains no phrase and no root key.
+
+## Step 3: homes
+
+An account starts with **no homes**. When the user adds one:
+
+1. Fetch `GET /pamp/v1/home-key`; pin it (first use) and show a fingerprint.
+2. Ask: register, trust only, or cancel.
+3. On register: build the locator record (Step 4) and publish it.
+
+```rust
 let transport = HttpTransport::new("https://relay.example");
-let pk = transport.home_key()?;                     // pin it first
-let mut home_id = [0u8; 32];
-home_id.copy_from_slice(&sha2::Sha512::digest(&pk)[..32]);
-let home = stillpost_client::protocol::HomeEntry {
-    url: "https://relay.example".into(),
-    home_id,
-    bearer_profile: 1,
-    turn_url: String::new(),
-    intro_mailbox_token: random_token(),            // fresh per account
-};
-client.locator(&authority, 1, home)?;
+let pk = transport.home_key()?;                       // pin this
+let home = pamp::HomeEntry { url: "...".into(), home_id: sha512_32(&pk), bearer_profile: 1,
+                             turn_url: String::new(), intro_mailbox_token: random_token() };
+client.locator(&authority, 1, home)?;                 // the record (root-signed: the first one)
 client.register_intro_mailbox(&transport)?;
 client.publish_locator(&transport)?;
-
-// 3. First contact, from a contact code (the log gives the record, proved).
-let code = /* the peer's pamp::ContactCode */;
-let (found, ack) = alice.first_contact(&code, "hello", &transport)?;
-assert!(ack.is_some(), "or none if a session already existed");
-
-// 4. The recipient takes it in (the intro mailbox, then the reply path).
-let pairs = bob.receive_intro(&transport)?;
-
-// 5. A reply over the session the first message made.
-let cap = bob.peer_deposit_capability(&alice_id)?;
-bob.send_text(&alice_id, "hi back", &transport, &cap)?;
-let got = alice.receive_from(&bob_id, &transport, &alice_cap)?;
 ```
 
-The terminal client uses exactly these calls; its source is the worked example.
+A device without the root key signs updates instead (`locator_by_device`), chained back
+to the last root-signed roster.
 
-## The moving parts
+**Check:** `client.contact_code()` works after publishing, and a peer resolves it.
 
-### Identity
+## Step 4: the locator record
 
-- A **root key** from the recovery phrase: Argon2id (64 MiB, t=3, p=1, the label as salt).
-- A **device signing key** (Ed448 + ML-DSA-87) and a **device KEM key** (X448 + ML-KEM-1024).
-- The **account id**: 48 bytes, `SHA-512("pamp/account-id/1" || CBOR(pk))[..48]`.
+The record (locator draft, §Schema) carries: the homes, the devices, the intro key, the
+root public key, the contact-token salt, the roster, the version, and the KT proof. Its
+signature covers the signed field set (§Signing).
+
+**Check:** flip any field and `verify_signature` fails.
+
+## Step 5: finding a contact
 
 ```rust
-let id = pamp::crypto::account_id(&root_pk)?;  // 48 bytes
+let code = /* pamp::ContactCode, 64 bytes: token(32) || salt(16) || intro-secret(16) */;
+let found = client.lookup(&code, &transport)?;
 ```
 
-### The roster
+`lookup` does `locator-resolve`, verifies the head, fetches with `locator-get`, verifies the
+proof against the remembered head, the record's signature, and the token against the
+account id (locator draft, §Resolution).
 
-The account's devices, signed by the root or by a current device. It travels in the
-locator record, and a device-signed update carries the chain back to the last root-signed
-roster.
+**Check:** a code with one wrong byte does not resolve, and a home that serves an older
+tree than one remembered fails the proof.
 
-### The key schedule
+## Step 6: first contact
 
-Both sides must derive the same keys, so the account ids are ordered:
+```rust
+let (found, ack) = client.first_contact(&code, "hello", &transport)?;
+```
+
+Underneath (core draft, §Intro key; relay draft, §Intro mailbox):
+
+1. For each active device, encapsulate to its KEM key (a published one-time key for the
+   intro-owning device when there is one: core draft, §One-time prekey spool).
+2. Derive the session (Step 7) and seal the text.
+3. Wrap it in `FirstMessage { init, sealed }`, pad the whole container to a size class,
+   deposit it to the record's intro mailbox with the intro capability.
+
+**Check:** the recipient's `receive_intro` returns your text.
+
+## Step 7: the key schedule and the ratchet
 
 ```
 salt0  = SHA-512("pamp/salt0/1" || account_A || account_B)
 PRK    = HKDF-Extract(salt0, ss_intro || ss_psk)
 K_root = HKDF-Expand(PRK, "pamp/root/1", 64)
 K_ck   = HKDF-Expand(K_root, "pamp/chain/1", 64)
-```
 
-`ss_psk` is the pairing PSK or 32 zero bytes; `ss_intro` is the hybrid KEM secret.
-
-```rust
-let keys = pamp::key_schedule(&a_id, &b_id, &ss_intro, &[0u8; 32]);
-```
-
-### The ratchet
-
-```
 K_mk_i   = HKDF-Expand(K_ck_i, "pamp/msg/1", 32)
 K_mac_i  = HKDF-Expand(K_ck_i, "pamp/mac/1", 32)
 K_ck_i+1 = HKDF-Expand(K_ck_i, "pamp/ck/next/1", 64)
 ```
 
-The reference implementation keeps one chain per direction (a `-01` pin: one chain
-desynchronises as soon as messages cross). Skipped keys are kept bounded (1000 keys, 7 days)
-and zeroed after use. A rekey heals the chain it rides:
-`K_ck' = HKDF-Expand(HKDF-Extract(SHA-512("pamp/rekey/salt/1"), K_ck || r), "pamp/rekey/1", 64)`.
-
-### First contact
-
-1. Look the contact up through the log (`locator-resolve`, `locator-get`), verify the head
-   signature, the proof against your remembered head, the record's signature and the
-   contact token.
-2. For each active device, encapsulate to its KEM key (a one-time spool key for the
-   intro-owning device when available) and open a session.
-3. Seal your text and send a `FirstMessage` (`session-init` plus the sealed body) to the
-   intro mailbox, with the intro capability from the contact code.
-4. The recipient answers with its epoch-0 announcement: that is the reply path.
-
-### The mailbox
-
-```
-token = HMAC-SHA-512(k_mbox, "pamp/mailbox/1" || recipient || home-id || uint64(epoch) || 0x01)[0..32]
+```rust
+let keys = pamp::key_schedule(&a_id, &b_id, &ss_intro, &[0u8; 32]);
+let (k_msg, k_mac) = pamp::message_keys(&keys.k_chain);
 ```
 
-You deposit under the peer's token with the peer's capability, fetch your own with yours,
-and verify the home's signed ack on every deposit. A rekey rotates the mailbox epoch
-(announced with content type 20).
+Keep one chain per direction (send and receive): with a single chain, messages crossing
+in flight desynchronise the session (a `-01` pin of the reference implementation). Keep
+skipped keys bounded (1000, 7 days), zero them after use, and track the replay window
+(core draft, §Skipped keys, §Replay).
 
-### Devices
+**Check:** two messages sent before the other side reads both still open.
 
-Pairing: the existing device shows a code carrying a commitment, a PSK and a host; the
-new device fetches the sealed bundle, verifies it against the commitment, sends its hello,
-and the existing device signs the roster, re-publishes, and sends the grant. The two
-devices then run a session with the PSK.
+## Step 8: the reply path
 
-Leases: 30 days by default, 1 to 365; a device cannot renew its own. Revocation is
-*retired* or *compromised* (which adds a wipe request and rekeys every contact).
+The recipient of a first message (`receive_intro`) registers its session mailbox at its
+home, issues the sender a deposit capability, and sends its epoch-0 announcement (content
+type 20) over the new session (relay draft, §The first message and the reply path).
 
-### Content and shaping
+**Check:** the sender's `peer_deposit_capability(&peer)` is now `Ok`.
 
-A content item is `{1: type, 2: payload, 3: ttl, 4: thread, 5: parent, ? 6: parent author}`.
-The envelope is `{1: token, 2: size class, 3: time class, 4: sealed body}`: pad every
-sealed body to its size class (256 B to 1 MiB) before sending.
+## Step 9: sending and receiving
 
-## Without a library
+```rust
+let cap = client.peer_deposit_capability(&peer_id)?;
+client.send_text(&peer_id, "hi", &transport, &cap)?;
+let got = client.receive_from(&peer_id, &transport, &client.device_capability()?)?;
+```
 
-In any language, you need: deterministic CBOR, Ed448 + ML-DSA-87 and X448 + ML-KEM-1024
-(key generation, sign/verify, encapsulate/decapsulate), HKDF-SHA-512, AES-256-GCM,
-HMAC-SHA-512, SHA-512, Argon2id, and a Merkle proof verifier. Then follow the sections above in
-order, and check each step against the test vectors (`testvectors/` in the protocol
-repository): the key schedule, the envelope encoding and the pairing payload are the ones
-most often got wrong.
+Each deposit is acknowledged by the home; verify the ack under the pinned home key
+(relay draft, §ack). When a rekey completes, announce a new mailbox epoch (content type 20)
+so old mailboxes stop receiving.
+
+**Check:** the text arrives, and an ack with a flipped signature is refused.
+
+## Step 10: devices
+
+- **Pair:** `pair_offer()` on the existing device, `pair_join(config, payload)` on the new one,
+  `pair_accept(Some(&authority) or None, transport)` back, `finish()` on the new one
+  (core draft, §Pairing flow).
+- **Lease:** 30 days by default; another device renews it (`renew_device`).
+- **Revoke:** `remove_device(id, compromised, ...)` sends the revocation to all devices,
+  rotates the sync secret, and for a compromised device rekeys every contact.
+- **Sync:** `push_sync` / `pull_sync` for the blob (conversations, read marks, settings).
+
+**Check:** a revoked device receives nothing new and refuses to send.
+
+## Step 11: content, shaping, bearers
+
+- Content is `{1: type, 2: payload, 3: ttl, 4: thread, 5: parent, ? 6: parent author}`;
+  unknown types are dropped and logged, never crashed on (content draft).
+- Pad every envelope to its size class before sending (shaping draft).
+- Bearers with no home: envelope files (`write_message_file` / `read_message_file`),
+  BLE (`send_ble` / `ble_receive`), LoRa (`send_lora` / `lora_receive`: no first contact,
+  no typing or read state). Attachments: `send_attachment` then the sealed chunks through
+  a chunk file.
+
+**Check:** a message to a contact with no home travels by file and opens.
+
+## Step 12: operator actions
+
+```rust
+client.check_home(&transport)?;      // canary, disclosures (refuse loudly when stale)
+client.probe(&transport)?;           // the home's MUSTs from outside
+client.check_own_record(None, &transport)?;  // staged changes: veto if not mine
+client.gossip_heads(&transport)?;    // split-view evidence
+client.heal_due(&transport)?;        // the rekey timer
+```
+
+**Check:** a stale canary makes `check_home` fail with "canary late".
+
+## Step 13: test it
+
+- The conformance vectors: key schedule, envelope, pairing payload.
+- The end-to-end flows in `client-tui/tests/flows.rs` (two accounts, new processes,
+  recoveries).
+- Your own relay: `:home add http://127.0.0.1:8080`.
