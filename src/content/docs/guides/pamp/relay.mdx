@@ -356,7 +356,204 @@ Enforce the draft's limits (rate limits with `Retry-After`), keep envelopes two 
 The same hostname can serve both protocols: PAMP under `/pamp/v1/*`, SPT under `/v1/*`
 (descriptor, control, stream). See the [SPT/1 relay guide](/guides/spt-1/relay/).
 
-## Step 12: test it
+## Step 12: serve it for real
+
+### The DNS records
+
+A home is found by name, and the client pins its key, not the name - so DNS only has to
+point, and a lie there cannot impersonate the home (a wrong key is a pin break).
+
+| Record | Example | Why |
+|---|---|---|
+| `A` | `relay.example. 300 IN A 203.0.113.7` | the IPv4 of your server |
+| `AAAA` | `relay.example. 300 IN AAAA 2001:db8::7` | IPv6, if you have it |
+| or `CNAME` | `relay.example. 300 IN CNAME host.provider.net.` | if a provider names the box for you |
+
+Use a short TTL while moving; raise it after. The record must exist before TLS is issued.
+
+```sh
+dig +short relay.example A
+```
+
+### TLS with Let's Encrypt
+
+```sh
+sudo apt install certbot
+# Port 80 must be free for the challenge (stop anything on it first).
+sudo certbot certonly --standalone -d relay.example --agree-tos -m you@example
+# /etc/letsencrypt/live/relay.example/{fullchain,privkey}.pem
+# Renewal runs from certbot's timer (twice a day, renews at 30 days left):
+systemctl list-timers | grep certbot
+```
+
+Terminate TLS in front of the relay, with TLS 1.3 only and no 0-RTT (relay draft, §TLS):
+
+```nginx
+# /etc/nginx/sites-enabled/relay.conf
+server {
+  listen 80;
+  server_name relay.example;
+  return 301 https://$host$request_uri;
+}
+server {
+  listen 443 ssl;
+  server_name relay.example;
+  ssl_certificate     /etc/letsencrypt/live/relay.example/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/relay.example/privkey.pem;
+  ssl_protocols TLSv1.3;
+  ssl_early_data off;
+  client_max_body_size 2m;
+  location / { proxy_pass http://127.0.0.1:8080; }
+}
+```
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+openssl s_client -connect relay.example:443 -tls1_2 </dev/null 2>&1 | grep -m1 alert   # refused
+```
+
+### The HTTP server
+
+It needs the six endpoints of the drafts (relay draft, §Operations). A skeleton in each
+language, matching the routes to Step 1 and Step 5:
+
+<Tabs>
+<TabItem label="Rust (axum)">
+```rust
+use axum::{body::Bytes, http::StatusCode, routing::{get, post}, Router};
+
+async fn home_key() -> Vec<u8> { HOME_PUBLIC.to_vec() }
+
+async fn deposit(body: Bytes) -> Result<Vec<u8>, (StatusCode, Vec<u8>)> {
+    // Step 5: parse, check, store, then the signed ack.
+    handle_deposit(&body).map_err(|e| (StatusCode::BAD_REQUEST, error_map(7, "invalid", &e)))
+}
+
+#[tokio::main]
+async fn main() {
+    let app = Router::new()
+        .route("/pamp/v1/home-key", get(home_key))
+        .route("/pamp/v1/deposit", post(deposit))
+        .route("/pamp/v1/fetch", post(fetch))
+        .route("/pamp/v1/ack", post(ack));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:8080").await.unwrap();
+    axum::serve(l, app).await.unwrap();
+}
+```
+</TabItem>
+<TabItem label="Go (net/http)">
+```go
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /pamp/v1/home-key", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/cbor")
+		w.Write(HomePublic)
+	})
+	mux.HandleFunc("POST /pamp/v1/deposit", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		ack, err := handleDeposit(body) // Step 5
+		w.Header().Set("content-type", "application/cbor")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write(errorMap(7, "invalid", err.Error()))
+			return
+		}
+		w.Write(ack)
+	})
+	log.Fatal(http.ListenAndServe("127.0.0.1:8080", mux))
+}
+```
+</TabItem>
+<TabItem label="C (libmicrohttpd)">
+```c
+#include <microhttpd.h>
+#include <string.h>
+
+static enum MHD_Result answer(void *cls, struct MHD_Connection *c, const char *url,
+                              const char *method, const char *version,
+                              const char *upload, size_t *upload_len, void **con_cls) {
+    if (!strcmp(url, "/pamp/v1/home-key") && !strcmp(method, "GET")) {
+        struct MHD_Response *r = MHD_create_response_from_buffer(
+            home_len, home_public, MHD_RESPMEM_PERSISTENT);
+        MHD_add_response_header(r, "content-type", "application/cbor");
+        enum MHD_Result ret = MHD_queue_response(c, MHD_HTTP_OK, r);
+        MHD_destroy_response(r);
+        return ret;
+    }
+    return MHD_queue_response(c, MHD_HTTP_NOT_FOUND, MHD_create_response_from_buffer(0, "", MHD_RESPMEM_PERSISTENT));
+}
+
+int main(void) {
+    struct MHD_Daemon *d = MHD_start_daemon(MHD_USE_THREAD_PER_CONNECTION, 8080,
+                                           NULL, NULL, &answer, NULL, MHD_OPTION_END);
+    if (!d) return 1;
+    for (;;) pause();
+}
+```
+</TabItem>
+<TabItem label="Python (http.server)">
+```python
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Relay(BaseHTTPRequestHandler):
+    def reply(self, status: int, body: bytes):
+        self.send_response(status)
+        self.send_header("content-type", "application/cbor")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/pamp/v1/home-key":
+            self.reply(200, HOME_PUBLIC)
+        else:
+            self.reply(404, error_map(5, "not_found", "no such path"))
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        if self.path == "/pamp/v1/deposit":
+            try:
+                self.reply(200, handle_deposit(body))   # Step 5
+            except ValueError as e:
+                self.reply(400, error_map(7, "invalid", str(e)))
+
+HTTPServer(("127.0.0.1", 8080), Relay).serve_forever()
+```
+</TabItem>
+</Tabs>
+
+Bind to loopback and let the proxy hold TLS; never expose port 8080 directly.
+
+### Running it
+
+```ini
+# /etc/systemd/system/stillpost-relay.service
+[Unit]
+Description=Stillpost home (PAMP)
+After=network.target
+
+[Service]
+User=stillpost
+EnvironmentFile=/etc/stillpost/relay.env   # 0600: PAMP_HOME_KEY=..., PAMP_STORE=...
+ExecStart=/usr/local/bin/stillpost-relay
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl enable --now stillpost-relay
+journalctl -u stillpost-relay -f
+curl -s https://relay.example/pamp/v1/home-key | wc -c   # 4217
+```
+
+**Check:** a friend's client adds `https://relay.example` as a home (it shows the fingerprint
+first), publishes a record, and resolves it - then `systemctl stop` and watch the canary go
+late.
+
+## Step 13: test it
 
 - The vectors in the protocol repository.
 - Differential testing against a second implementation on random traces (properties draft, IMPL-2).
