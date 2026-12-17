@@ -3,8 +3,36 @@ title: SPT/1.1 client guide
 description: "What a client adds for SPT/1.1: backup, sync, revocation, refresh, last resort, padding."
 ---
 
-Read the [SPT/1 client guide](/guides/spt-1/client/) first: 1.1 is additive, and every 1.0
-rule stands. This guide adds what [SPT/1.1](/specs/spt-1-1/) freezes.
+This guide covers SPT/1.1, the additive continuation of SPT/1: everything a client needs,
+restated so it stands alone, with what 1.1 adds marked as such. Every 1.0 rule stands; the
+normative text is [SPT/1.1](/specs/spt-1-1/).
+
+## The foundation, in brief (SPT/1)
+
+- **Identity:** an ML-DSA-87 account-root keypair, and per device an ML-KEM-1024 encryption
+  pair and an ML-DSA-87 signing pair. Account ID = SHA-384(DER SPKI(root))[48 octets];
+  device ID = 128 random bits. The root signs the device manifest; devices sign ordinary
+  messages.
+- **Addresses:** `username@relay-host`, a routing alias only (never identity), and a
+  conversation ID = SHA-384("Stillpost SPT/1 conversation" || 0x00 || lo || hi).
+- **The envelope:** payload CBOR → CMS `AuthEnvelopedData` → outer CBOR map (labels 0-13)
+  → `COSE_Sign1` with AAD `Stillpost SPT/1 Envelope`. Recipients: the relay's service key
+  for control traffic, a recipient device's one-time prekey for peer content.
+- **Contacts:** a lookup bundle is unverified until you compare root fingerprints (QR or
+  safety code); pin the verified root and never let it change silently.
+- **Sending:** one CMS payload and one envelope per active device, sealed to its one-time
+  prekey, submitted to the relay hosting the recipient. **Receiving:** verify sender,
+  recipient, prekey, times, replay; decrypt; store; delete the prekey; acknowledge. Keep
+  unsent letters until the relay accepts them.
+- **Prekeys:** a pool (target 100, refill at 20, 14-day validity), single use, no fallback.
+- **Attachments:** per-file key, 1 MiB chunks, nonce `prefix(8) || uint32be(index)`, AAD
+  binding file ID, index, count, length and manifest hash; the manifest travels in the peer
+  message.
+- **Calls:** signalling inside the encrypted session, a fresh call secret per call, SFrame
+  media end to end.
+- **Devices:** pairing authorises a new device; the root signs manifest updates.
+
+What follows is 1.1's additions.
 
 ## Step 1: the recovery phrase (§4.1)
 
