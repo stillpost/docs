@@ -126,6 +126,87 @@ recipient selection (§9.6):
   to a peer:      that device's one-time prekey
 ```
 
+
+The `COSE_Sign1` signature covers a structure, not the envelope bytes (RFC 9052, §4.4):
+
+```
+Sig_structure = ["Signature1", protected, external_aad, payload]
+protected     = CBOR map {1: alg (ML-DSA-87), 4: kid, 3: "application/stillpost-spt1+cbor"}
+external_aad  = "Stillpost SPT/1 Envelope"
+payload       = the outer envelope map
+```
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+let protected = ciborium::Value::Map(vec![
+    (1u64.into(), alg.into()),
+    (3u64.into(), "application/stillpost-spt1+cbor".into()),
+    (4u64.into(), kid.into()),
+]);
+let mut pb = Vec::new();
+ciborium::into_writer(&protected, &mut pb).unwrap();
+let ss = ciborium::Value::Array(vec![
+    "Signature1".into(),
+    pb.clone().into(),
+    b"Stillpost SPT/1 Envelope".to_vec().into(),
+    outer.clone().into(),
+]);
+let mut to_sign = Vec::new();
+ciborium::into_writer(&ss, &mut to_sign).unwrap();
+let sig = mldsa87.sign(sk, &to_sign);
+// The COSE object (tag 18):
+let cose = ciborium::Value::Tag(18, Box::new(ciborium::Value::Array(vec![
+    pb.into(), ciborium::Value::Map(vec![]), outer.into(), sig.into(),
+])));
+```
+</TabItem>
+<TabItem label="Go">
+```go
+protected := map[uint64]any{
+	1: alg,
+	3: "application/stillpost-spt1+cbor",
+	4: kid,
+}
+pb, _ := cbor.Marshal(protected)
+toSign, _ := cbor.Marshal([]any{
+	"Signature1", pb, []byte("Stillpost SPT/1 Envelope"), outer,
+})
+sig := signMLDSA87(sk, toSign) // your FIPS 204 signer
+cose, _ := cbor.Marshal(cbor.Tag{Number: 18, Content: []any{
+	pb, map[uint64]any{}, outer, sig,
+}})
+```
+</TabItem>
+<TabItem label="C (libcbor)">
+```c
+/* Sig_structure = ["Signature1", protected, aad, payload] */
+cbor_item_t *ss = cbor_new_definite_array(4);
+cbor_array_push(ss, cbor_move(cbor_build_string("Signature1")));
+cbor_array_push(ss, cbor_move(cbor_copy(protected)));
+cbor_array_push(ss, cbor_move(cbor_build_stringn("Stillpost SPT/1 Envelope", 24)));
+cbor_array_push(ss, cbor_move(cbor_copy(payload)));
+unsigned char *to_sign; size_t sz, n = 0;
+cbor_serialize_alloc(ss, &to_sign, &sz, &n);
+OQS_SIG_sign(sig, signature, &sig_len, to_sign, n, secret_key);
+```
+</TabItem>
+<TabItem label="Python">
+```python
+protected = cbor2.dumps(
+    {1: ALG_ML_DSA_87, 3: "application/stillpost-spt1+cbor", 4: kid}, canonical=True
+)
+to_sign = cbor2.dumps(
+    ["Signature1", protected, b"Stillpost SPT/1 Envelope", outer], canonical=True
+)
+sig = mldsa87.sign(sk, to_sign)
+cose = cbor2.dumps(cbor2.CBORTag(18, [protected, {}, outer, sig]))
+```
+</TabItem>
+</Tabs>
+
+**Check:** a verifier that rebuilds `Sig_structure` from the received COSE object accepts your signature, and rejects it when the AAD or any outer field changes.
+
 ## Step 4: contacts
 
 A lookup returns a bundle (§6.1): account ID and root, manifest, device certs and keys,
