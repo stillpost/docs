@@ -37,10 +37,10 @@ const walk = (dir, prefix) => {
 walk('src/content/docs', '/');
 
 const here = Astro.url.pathname;
-const m = here.match(/^\/(guides|specs)\/(spt-1|spt-1-1|pamp)(\/.*)$/);
-const section = m ? m[1] : null;
-const current = m ? m[2] : null;
-const rest = m ? m[3] : '/';
+const m = here.match(/^\/(?:(guides|specs)\/(spt-1|spt-1-1|pamp)|(spt-1|spt-1-1|pamp))(\/.*)?$/);
+const section = m ? m[1] || null : null;
+const current = m ? m[2] || m[3] : null;
+const rest = m ? m[4] || '/' : '/';
 
 // The nearest existing page for a candidate path.
 const settle = (candidate) => {
@@ -53,10 +53,9 @@ const settle = (candidate) => {
 };
 
 const targets = versions.map((v) => {
-  if (!section) {
-    return { ...v, href: `/specs/${v.id}/` };
-  }
-  return { ...v, href: settle(`/${section}/${v.id}${rest}`) };
+  if (section) return { ...v, href: settle(`/${section}/${v.id}${rest}`) };
+  if (current) return { ...v, href: settle(`/${v.id}${rest}`) };
+  return { ...v, href: `/${v.id}/` };
 });
 const onThis = current;
 ---

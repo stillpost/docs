@@ -1,49 +1,108 @@
 // The stillpost docs site (docs.stillpost.dev), built with Astro and
-// Starlight. Written content is in src/content/docs; the normative texts
-// under src/content/docs/specs are synced from the protocol repository at
-// build time (scripts/sync-specs.mjs), so the sidebar's specification
-// entries are built from what the sync produced.
+// Starlight.
+//
+// There are no shared pages: every page belongs to one protocol version,
+// under /<version>/ (written pages), /specs/<version>/ (normative text,
+// synced from the protocol repository at build time by
+// scripts/sync-specs.mjs) or /guides/<version>/ (implementation guides).
+// The version picker switches the version segment of the path.
+//
+// Starlight has no built-in versioning (Docusaurus does), so the sidebar
+// is generated here from the content tree: one group per version, each
+// holding that version's own items only.
 import { existsSync, readdirSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-const ACRONYMS = {
+const VERSIONS = [
+  { id: 'pamp', label: 'PAMP (draft -00)' },
+  { id: 'spt-1-1', label: 'SPT/1.1 (Boletus)' },
+  { id: 'spt-1', label: 'SPT/1 (Amanita)' },
+];
+
+const LABELS = {
+  index: 'Start here',
+  using: 'Using Stillpost',
+  libraries: 'The libraries',
+  faq: 'FAQ',
+  contribute: 'Contribute',
+  protocol: 'The protocol family',
+  pamp: 'PAMP in detail',
+  spt: 'SPT notes',
+  architecture: 'Architecture',
+  properties: 'Properties',
+  'threat-model': 'Threat model',
+  relay: 'Implementing a relay',
+  client: 'Implementing a client',
   ble: 'BLE',
   lora: 'LoRa',
   https: 'HTTPS',
-  sframe: 'SFrame',
+  core: 'Core',
   'envelopefile': 'Envelope files',
   'stillcode': 'Stillcode',
-  'architecture': 'Architecture',
-  'properties': 'Properties',
-  'performance': 'Performance',
-  'threshold': 'Threshold',
-  'onion': 'Onion',
-  'core': 'Core',
-  'relay': 'Relay',
-  'locator': 'Locator',
-  'devices': 'Devices',
-  'rooms': 'Rooms',
-  'groups': 'Groups',
-  'calls': 'Calls',
-  'content': 'Content',
-  'direct': 'Direct',
-  'shaping': 'Shaping',
+  'architecture-00': 'Architecture',
 };
+const label = (stem) => LABELS[stem] || stem[0].toUpperCase() + stem.slice(1).replace(/-00$/, '') + (/00$/.test(stem) ? ' (-00)' : '');
 
-const drafts = existsSync('src/content/docs/specs/pamp')
-  ? readdirSync('src/content/docs/specs/pamp')
-      .filter((f) => f.endsWith('.md') && f !== 'index.mdx')
-      .map((f) => f.replace(/\.md$/, ''))
-      .sort()
-  : [];
-const draftLabel = (slug) =>
-  `${ACRONYMS[slug] || slug[0].toUpperCase() + slug.slice(1)} (-00)`;
+// One version's pages under a directory, index first.
+function tree(dir, slugRoot) {
+  const entries = [];
+  const walk = (d, prefix) => {
+    let list = [];
+    try {
+      list = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of list.sort((a, b) => a.name.localeCompare(b.name))) {
+      const p = `${d}/${e.name}`;
+      if (e.isDirectory()) walk(p, `${prefix}${e.name}/`);
+      else if (/\.mdx?$/.test(e.name)) {
+        const stem = e.name.replace(/\.mdx?$/, '');
+        const slug = stem === 'index' ? prefix.replace(/\/$/, '') : `${prefix}${stem}`;
+        entries.push({ stem, slug });
+      }
+    }
+  };
+  walk(dir, `${slugRoot}/`);
+  // The index first (Start here), the rest in tree order.
+  entries.sort((a, b) => Number(b.stem === 'index') - Number(a.stem === 'index'));
+  return entries.map((e) => ({ label: label(e.stem), slug: e.slug }));
+}
+
+const versionItems = ({ id }) => {
+  const items = tree(`src/content/docs/${id}`, id).map(({ label, slug }) => ({ label, slug }));
+  const specs = tree(`src/content/docs/specs/${id}`, `specs/${id}`);
+  if (specs.length) {
+    items.push({
+      label: 'Specifications',
+      items: specs.map(({ label, slug }, i) => ({
+        label: i === 0 ? 'The specification' : label,
+        slug,
+      })),
+    });
+  }
+  const guides = tree(`src/content/docs/guides/${id}`, `guides/${id}`);
+  if (guides.length) items.push({ label: 'Guides', items: guides });
+  return items;
+};
 
 export default defineConfig({
   site: 'https://docs.stillpost.dev',
-  // The old implementation URLs keep working.
+  // No shared pages: the root sends you to the current version, and the
+  // old shared URLs too.
   redirects: {
+    '/': '/pamp/',
+    '/using': '/pamp/using',
+    '/libraries': '/pamp/libraries',
+    '/faq': '/pamp/faq',
+    '/contribute': '/pamp/contribute',
+    '/protocol': '/pamp/protocol',
+    '/protocol/pamp': '/pamp/protocol/pamp',
+    '/protocol/spt': '/pamp/protocol/spt',
+    '/understand/architecture': '/pamp/understand/architecture',
+    '/understand/properties': '/pamp/understand/properties',
+    '/understand/threat-model': '/pamp/understand/threat-model',
     '/implement/relay': '/guides/pamp/relay',
     '/implement/client': '/guides/pamp/client',
   },
@@ -51,80 +110,11 @@ export default defineConfig({
     starlight({
       title: 'Stillpost Docs',
       description:
-        'Using Stillpost, and implementing SPT/1, SPT/1.1 and PAMP: relays, clients and libraries.',
+        'The Stillpost protocols, version by version: using them, and implementing relays and clients.',
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/stillpost' },
       ],
-      sidebar: [
-        { label: 'Start here', items: [{ label: 'Overview', link: '/' }] },
-        {
-          label: 'Using Stillpost',
-          items: [{ label: 'Using Stillpost', slug: 'using' }],
-        },
-        {
-          label: 'Specifications',
-          items: [
-            { label: 'All versions', slug: 'specs' },
-            { label: 'SPT/1 (Amanita)', slug: 'specs/spt-1' },
-            { label: 'SPT/1.1 (Boletus)', slug: 'specs/spt-1-1' },
-            {
-              label: 'PAMP (-00)',
-              items: [
-                { label: 'About PAMP', slug: 'specs/pamp' },
-                ...drafts.map((d) => ({ label: draftLabel(d), slug: `specs/pamp/${d}` })),
-              ],
-            },
-          ],
-        },
-        {
-          label: 'Protocol',
-          items: [
-            { label: 'The protocol family', slug: 'protocol' },
-            { label: 'PAMP notes', slug: 'protocol/pamp' },
-            { label: 'SPT/1 and SPT/1.1 notes', slug: 'protocol/spt' },
-          ],
-        },
-        {
-          label: 'Guides',
-          items: [
-            {
-              label: 'PAMP',
-              items: [
-                { label: 'Implementing a relay', slug: 'guides/pamp/relay' },
-                { label: 'Implementing a client', slug: 'guides/pamp/client' },
-              ],
-            },
-            {
-              label: 'SPT/1',
-              items: [
-                { label: 'Relay', slug: 'guides/spt-1/relay' },
-                { label: 'Client', slug: 'guides/spt-1/client' },
-              ],
-            },
-            {
-              label: 'SPT/1.1',
-              items: [
-                { label: 'Relay', slug: 'guides/spt-1-1/relay' },
-                { label: 'Client', slug: 'guides/spt-1-1/client' },
-              ],
-            },
-          ],
-        },
-        {
-          label: 'Libraries',
-          items: [{ label: 'The libraries', slug: 'libraries' }],
-        },
-        {
-          label: 'Understanding',
-          items: [
-            { label: 'Architecture', slug: 'understand/architecture' },
-            { label: 'Properties', slug: 'understand/properties' },
-            { label: 'Threat model', slug: 'understand/threat-model' },
-          ],
-        },
-        { label: 'FAQ', slug: 'faq' },
-        { label: 'Contribute', slug: 'contribute' },
-      ],
+      sidebar: VERSIONS.map((v) => ({ label: v.label, items: versionItems(v) })),
     }),
   ],
 });
