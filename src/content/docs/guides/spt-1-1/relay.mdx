@@ -3,6 +3,8 @@ title: SPT/1.1 relay guide
 description: "What a relay adds for SPT/1.1, section by section from the specification."
 ---
 
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
 This guide covers SPT/1.1, the additive continuation of SPT/1: everything a relay needs,
 restated so it stands alone, with what 1.1 adds marked as such. The `/v1` endpoints and the
 descriptor stay version 1, and a 1.0 client interoperates with a 1.1 relay. The normative
@@ -123,7 +125,92 @@ empty slot or pruned generation: SYNC_NOT_FOUND (30)
 > 2^32-1 or > window ahead: INVALID_ENVELOPE
 ```
 
-The slot comes from the **authenticated account**, never the body (§8.1). You never
+The slot comes from the **authenticated account**, never the body (§8.1). The accept/refuse
+rules are exact (§8.2):
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+enum Put { Accept(u64), Idempotent(u64), Conflict }
+
+const MAX_GEN: u64 = u32::MAX as u64;
+const WINDOW: u64 = 16;
+
+fn sync_put(stored: Option<(u64, &[u8])>, gen: u64, blob: &[u8]) -> Result<Put, &'static str> {
+    if gen == 0 || gen > MAX_GEN { return Err("a generation is 1 to 2^32-1"); }
+    match stored {
+        None => Ok(Put::Accept(gen)),
+        Some((cur, bytes)) => {
+            if gen == cur && bytes == blob { Ok(Put::Idempotent(cur)) }
+            else if gen <= cur { Ok(Put::Conflict) }
+            else if gen > cur + WINDOW { Err("a generation more than 16 ahead") }
+            else { Ok(Put::Accept(gen)) }
+        }
+    }
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+const maxGen, window = uint64(^uint32(0)), uint64(16)
+
+func syncPut(cur *uint64, curBlob, blob []byte, gen uint64) (accept bool, idem bool, err error) {
+	if gen == 0 || gen > maxGen {
+		return false, false, errors.New("a generation is 1 to 2^32-1")
+	}
+	if cur == nil {
+		return true, false, nil
+	}
+	switch {
+	case gen == *cur && bytes.Equal(curBlob, blob):
+		return false, true, nil
+	case gen <= *cur:
+		return false, false, nil // SYNC_CONFLICT
+	case gen > *cur+window:
+		return false, false, errors.New("a generation more than 16 ahead")
+	default:
+		return true, false, nil
+	}
+}
+```
+</TabItem>
+<TabItem label="C">
+```c
+enum put { PUT_ACCEPT, PUT_IDEM, PUT_CONFLICT, PUT_ERR };
+
+static enum put sync_put(int have, uint64_t cur, const unsigned char *curb, size_t curlen,
+                         uint64_t gen, const unsigned char *blob, size_t blen) {
+    if (gen == 0 || gen > 0xFFFFFFFFull) return PUT_ERR;
+    if (!have) return PUT_ACCEPT;
+    if (gen == cur && curlen == blen && !memcmp(curb, blob, blen)) return PUT_IDEM;
+    if (gen <= cur || gen > cur + 16) return gen <= cur ? PUT_CONFLICT : PUT_ERR;
+    return PUT_ACCEPT;
+}
+```
+</TabItem>
+<TabItem label="Python">
+```python
+MAX_GEN, WINDOW = 2**32 - 1, 16
+
+def sync_put(stored, gen: int, blob: bytes):
+    """stored: None or (generation, bytes). Returns (verdict, generation)."""
+    if not 1 <= gen <= MAX_GEN:
+        raise ValueError("a generation is 1 to 2^32-1")
+    if stored is None:
+        return "accept", gen
+    cur, cur_blob = stored
+    if gen == cur and cur_blob == blob:
+        return "idempotent", cur
+    if gen <= cur:
+        return "conflict", cur
+    if gen > cur + WINDOW:
+        raise ValueError("a generation more than 16 ahead")
+    return "accept", gen
+```
+</TabItem>
+</Tabs>
+
+You never
 interpret the blob: the only defined format is the SPBC container, already AEAD-protected.
 Apply the §6.2 expiry gate.
 

@@ -59,6 +59,66 @@ header: {0: fmt=1, 1: profile, 2: kdf map, 3: salt(16), 4: nonce(12), 5: aead=1,
 aad:    "SPBC" || encoded header
 ```
 
+The header and the AAD it binds:
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+let header = ciborium::Value::Map(vec![
+    (0u64.into(), 1u64.into()),                       // fmt
+    (1u64.into(), 1u64.into()),                       // profile 1: seed
+    (2u64.into(), ciborium::Value::Map(vec![(0u64.into(), 2u64.into())])), // kdf: HKDF
+    (3u64.into(), salt.to_vec().into()),
+    (4u64.into(), nonce.to_vec().into()),
+    (5u64.into(), 1u64.into()),                       // AES-256-GCM
+    (6u64.into(), now.into()),
+]);
+let mut hdr = Vec::new();
+ciborium::into_writer(&header, &mut hdr).unwrap();
+let mut aad = b"SPBC".to_vec();
+aad.extend_from_slice(&hdr);
+let ct = Aes256Gcm::new(&cek.into()).encrypt(&nonce.into(), Payload { msg: &payload, aad: &aad }).unwrap();
+let container = [aad, ct].concat();
+```
+</TabItem>
+<TabItem label="Go">
+```go
+hdr, _ := cbor.Marshal(map[uint64]any{
+	0: 1, 1: 1, 2: map[uint64]any{0: 2},
+	3: salt, 4: nonce, 5: 1, 6: time.Now().Unix(),
+})
+aad := append([]byte("SPBC"), hdr...)
+ct := gcm.Seal(nil, nonce, payload, aad)
+container := append(aad, ct...)
+```
+</TabItem>
+<TabItem label="C (libcbor)">
+```c
+/* {0:1, 1:1, 2:{0:2}, 3:salt, 4:nonce, 5:1, 6:created}, canonical:
+ * integer keys in order. libcbor emits map items in the order added. */
+cbor_item_t *h = cbor_new_definite_map(7);
+cbor_map_add(h, (struct cbor_pair){ cbor_move(cbor_build_uint64(0)), cbor_move(cbor_build_uint64(1)) });
+/* ... 1..6 ... */
+unsigned char *hdr; size_t cap, hlen = 0;
+cbor_serialize_alloc(h, &hdr, &cap, &hlen);
+unsigned char aad[4 + hlen];
+memcpy(aad, "SPBC", 4);
+memcpy(aad + 4, hdr, hlen);
+/* AES-256-GCM with `aad` as the AAD, then container = aad || ciphertext */
+```
+</TabItem>
+<TabItem label="Python">
+```python
+header = cbor2.dumps(
+    {0: 1, 1: 1, 2: {0: 2}, 3: salt, 4: nonce, 5: 1, 6: int(time.time())},
+    canonical=True,
+)
+aad = b"SPBC" + header
+container = aad + AESGCM(cek).encrypt(nonce, payload_cbor, aad)
+```
+</TabItem>
+</Tabs>
+
 Profiles (§4.4):
 
 ```text
