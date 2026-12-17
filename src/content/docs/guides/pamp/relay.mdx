@@ -3,6 +3,8 @@ title: Implementing a relay
 description: A step-by-step home, for SPT/1 and PAMP, with or without the libraries.
 ---
 
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
 A **home** (relay) stores sealed envelopes and serves a locator log. It cannot read
 messages: it holds ciphertext, mailbox tokens and capability *hashes*. This page is the
 build order. Each step says what to do, shows an example, cites the draft, and ends with a
@@ -82,6 +84,67 @@ Store entries per 32-byte mailbox token. You never see the key it came from:
 token = HMAC-SHA-512(k_mbox, "pamp/mailbox/1" || recipient || home-id || uint64(epoch) || 0x01)[0..32]
 ```
 
+`recipient` is the raw identifier: 48 bytes for an account, 16 for a device. Any language
+computes the same token:
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+fn mailbox_token(k: &[u8; 32], recipient: &[u8], home_id: &[u8; 32], epoch: u64) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mut m = Hmac::<sha2::Sha512>::new_from_slice(k).unwrap();
+    m.update(b"pamp/mailbox/1");
+    m.update(recipient);
+    m.update(home_id);
+    m.update(&epoch.to_be_bytes());
+    m.update(&[1u8]);
+    m.finalize().into_bytes()[..32].try_into().unwrap()
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+import (
+	"crypto/hmac"
+	"crypto/sha512"
+	"encoding/binary"
+)
+
+func mailboxToken(k, recipient, homeID []byte, epoch uint64) [32]byte {
+	m := hmac.New(sha512.New, k)
+	m.Write([]byte("pamp/mailbox/1"))
+	m.Write(recipient)
+	m.Write(homeID)
+	var e [8]byte
+	binary.BigEndian.PutUint64(e[:], epoch)
+	m.Write(e[:])
+	m.Write([]byte{1})
+	var t [32]byte
+	copy(t[:], m.Sum(nil)[:32])
+	return t
+}
+```
+</TabItem>
+<TabItem label="C (OpenSSL)">
+```c
+static void mailbox_token(const unsigned char k[32], const unsigned char *rcpt, size_t rn,
+                          const unsigned char home[32], uint64_t epoch, unsigned char out[32]) {
+    unsigned char in[14 + 48 + 32 + 8 + 1], e[8], full[64];
+    unsigned int n = 0;
+    size_t i = 0;
+    memcpy(in + i, "pamp/mailbox/1", 14); i += 14;
+    memcpy(in + i, rcpt, rn); i += rn;
+    memcpy(in + i, home, 32); i += 32;
+    for (int b = 0; b < 8; b++) e[b] = (unsigned char)(epoch >> (8 * (7 - b)));
+    memcpy(in + i, e, 8); i += 8;
+    in[i++] = 0x01;
+    HMAC(EVP_sha512(), k, 32, in, i, full, &n);
+    memcpy(out, full, 32);
+}
+```
+</TabItem>
+</Tabs>
+
 ```rust
 struct Mailbox {
     next_seq: u64,
@@ -109,6 +172,39 @@ fn cap_hash(cap: &[u8; 32]) -> [u8; 32] {
     d[..32].try_into().unwrap()
 }
 ```
+
+<Tabs>
+<TabItem label="Rust">
+```rust
+fn cap_hash(cap: &[u8; 32]) -> [u8; 32] {
+    sha2::Sha512::digest(cap)[..32].try_into().unwrap()
+}
+```
+</TabItem>
+<TabItem label="Go">
+```go
+func capHash(cap []byte) [32]byte {
+	sum := sha512.Sum512(cap)
+	var h [32]byte
+	copy(h[:], sum[:32])
+	return h
+}
+```
+</TabItem>
+<TabItem label="C (OpenSSL)">
+```c
+#include <openssl/evp.h>
+#include <string.h>
+
+static void cap_hash(const unsigned char cap[32], unsigned char out[32]) {
+    unsigned char d[64];
+    unsigned int n = 0;
+    EVP_Digest(cap, 32, d, &n, EVP_sha512(), NULL);
+    memcpy(out, d, 32);
+}
+```
+</TabItem>
+</Tabs>
 Scopes: deposit (1) and read (2) in the reference implementation.
 **Check:** a capability for mailbox A is refused on mailbox B, and an expired one is refused everywhere.
 
